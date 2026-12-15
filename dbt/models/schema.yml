@@ -1,0 +1,99 @@
+version: 2
+sources:
+  - name: github
+    database: "{{ target.catalog }}"
+    schema: "{{ target.schema }}"
+    tables:
+      - name: ingestion_ledger
+      - name: bronze
+models:
+  - name: silver_observations
+    description: Compact eligible OpenDigger observations keyed by UTC archive hour and event ID.
+  - name: silver_events
+    description: Canonical public events deduplicated by event ID using the earliest observed archive.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: event_time
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+      - name: event_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [WatchEvent, ForkEvent, PullRequestEvent, IssuesEvent]
+  - name: dim_repository
+    description: Latest observed non-null repository name keyed by stable GitHub repository ID.
+    columns:
+      - name: repo_id
+        data_tests: [unique, not_null]
+  - name: fact_repo_activity_hourly
+    description: Observed event metrics grouped by repository ID and UTC archive hour. Star events count WatchEvent started events.
+    columns:
+      - name: repo_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_repository')
+                field: repo_id
+  - name: fact_repo_activity_daily
+    description: UTC daily observed activity sums for covered archive hours.
+  - name: mart_data_coverage
+    description: Finalized UTC archive hours with ingestion and validation status. Missing hours represent unknown activity.
+    columns:
+      - name: source_hour
+        data_tests: [unique, not_null]
+  - name: mart_repo_trending
+    description: Star activity change across matched validated UTC hours of adjacent days. Relative change is null when prior stars are zero.
+  - name: mart_pr_issue_activity
+    description: Observed PR and issue actions by repository ID and UTC date. A merged PR is a subset of closed PRs.
+  - name: mart_event_type_hourly
+    description: Counts of retained observed event types by UTC archive hour.
+
+unit_tests:
+  - name: canonical_duplicates_keep_earliest_archive
+    model: silver_events
+    given:
+      - input: ref('silver_observations')
+        rows:
+          - {event_id: "1", source_hour: "2026-12-15-08", repo_id: 10, repo_name: "org/new"}
+          - {event_id: "1", source_hour: "2026-12-15-07", repo_id: 10, repo_name: "org/old"}
+          - {event_id: "2", source_hour: "2026-12-15-08", repo_id: 10, repo_name: "org/new"}
+    expect:
+      rows:
+        - {event_id: "1", source_hour: "2026-12-15-07", repo_id: 10}
+        - {event_id: "2", source_hour: "2026-12-15-08", repo_id: 10}
+  - name: correction_reprocesses_only_changed_hour
+    model: silver_observations
+    overrides:
+      macros:
+        is_incremental: true
+        pending_hours_predicate: "source_hour in ('2026-12-15-08')"
+    given:
+      - input: this
+        rows: []
+      - input: source('github', 'bronze')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", checksum: "a", event_id: "1"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", event_id: "2"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "a", event_id: "3"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", event_id: "4", quarantine_reason: "malformed_event"}
+      - input: source('github', 'ingestion_ledger')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", checksum: "a", status: "complete"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", status: "complete"}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-08", checksum: "b", event_id: "2"}
+  - name: counting_actions_distinguishes_pr_merges
+    model: fact_repo_activity_hourly
+    given:
+      - input: ref('silver_events')
+        rows:
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: WatchEvent, action: started}
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: PullRequestEvent, action: closed, merged: true}
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: PullRequestEvent, action: closed, merged: false}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-07", repo_id: 42, events: 3, star_events: 1, prs_closed: 2, prs_merged: 1}

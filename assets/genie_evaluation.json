@@ -1,0 +1,42 @@
+[
+  {
+    "question": "How many archive hours have passed validation and been published so far?",
+    "sql": "SELECT count_if(validated) AS published_hours FROM github_activity.dev.mart_data_coverage"
+  },
+  {
+    "question": "For each published archive hour, return the UTC source hour and observed star-event count, ordered by hour.",
+    "sql": "SELECT a.source_hour, sum(a.star_events) AS star_events\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.source_hour ORDER BY a.source_hour"
+  },
+  {
+    "question": "List the top five repositories by observed stars in published hours. Return repo ID, name, and star events. Break ties by ascending repo ID.",
+    "sql": "SELECT a.repo_id, d.repo_name, sum(a.star_events) AS star_events\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour)\nLEFT JOIN github_activity.dev.dim_repository AS d USING (repo_id)\nWHERE c.validated GROUP BY a.repo_id, d.repo_name\nHAVING sum(a.star_events) > 0 ORDER BY star_events DESC, a.repo_id LIMIT 5"
+  },
+  {
+    "question": "Across the validated archive hours, list each event type and its total observed count, sorted alphabetically.",
+    "sql": "SELECT a.event_type, sum(a.events) AS events\nFROM github_activity.dev.mart_event_type_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.event_type ORDER BY a.event_type"
+  },
+  {
+    "question": "How many matched UTC hours do the latest published date and the previous day share?",
+    "sql": "SELECT count(*) AS comparable_hours\nFROM github_activity.dev.mart_data_coverage AS latest JOIN github_activity.dev.mart_data_coverage AS prior\n  ON prior.hour_utc = latest.hour_utc - interval 1 day\nWHERE latest.validated AND prior.validated\n  AND cast(latest.hour_utc AS date) = (SELECT max(cast(hour_utc AS date)) FROM github_activity.dev.mart_data_coverage WHERE validated)"
+  },
+  {
+    "question": "How many issues were opened and how many were closed in all published hours? Give both totals in that order.",
+    "sql": "SELECT sum(a.issues_opened), sum(a.issues_closed)\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+  },
+  {
+    "question": "How many pull requests were opened, closed, and merged, in that order, across the published hours?",
+    "sql": "SELECT sum(a.prs_opened), sum(a.prs_closed), sum(a.prs_merged)\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+  },
+  {
+    "question": "How many distinct repositories had any observed activity in published archive hours?",
+    "sql": "SELECT count(DISTINCT a.repo_id)\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+  },
+  {
+    "question": "How many finalized archive hours currently have ingestion status missing?",
+    "sql": "SELECT count_if(ingestion_status = 'missing') FROM github_activity.dev.mart_data_coverage"
+  },
+  {
+    "question": "Return UTC date and total observed events for each day, counting only published hours. Sort by UTC date.",
+    "sql": "SELECT cast(a.hour_utc AS date) AS day_utc, sum(a.events) AS events\nFROM github_activity.dev.fact_repo_activity_hourly AS a JOIN github_activity.dev.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY ALL ORDER BY day_utc"
+  }
+]

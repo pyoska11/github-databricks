@@ -1,0 +1,40 @@
+{
+  "statement_id": "01f1f882-b704-1d5e-a909-e3136a5bd60e",
+  "status": {
+    "state": "SUCCEEDED"
+  },
+  "manifest": {
+    "format": "JSON_ARRAY",
+    "schema": {
+      "column_count": 1,
+      "columns": [
+        {
+          "name": "num_affected_rows",
+          "type_text": "BIGINT",
+          "type_name": "LONG",
+          "position": 0
+        }
+      ]
+    },
+    "total_chunk_count": 1,
+    "chunks": [
+      {
+        "chunk_index": 0,
+        "row_offset": 0,
+        "row_count": 1
+      }
+    ],
+    "total_row_count": 1,
+    "truncated": false
+  },
+  "result": {
+    "chunk_index": 0,
+    "row_offset": 0,
+    "row_count": 1,
+    "data_array": [
+      [
+        "1"
+      ]
+    ]
+  }
+}

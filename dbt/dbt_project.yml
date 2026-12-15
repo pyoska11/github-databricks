@@ -1,0 +1,10 @@
+name: github_activity
+version: "1.0.0"
+config-version: 2
+profile: github_activity
+models:
+  github_activity:
+    +materialized: view
+    +persist_docs:
+      relation: true
+      columns: false

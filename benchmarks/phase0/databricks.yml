@@ -1,0 +1,48 @@
+bundle:
+  name: github_activity_phase0
+
+workspace:
+  profile: DEFAULT
+  root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+targets:
+  dev:
+    default: true
+
+resources:
+  jobs:
+    benchmark:
+      name: GitHub Activity - Phase 0 Benchmark
+      max_concurrent_runs: 1
+      timeout_seconds: 1500
+      parameters:
+        - name: hour
+          default: "2026-12-14-12"
+        - name: input_mode
+          default: direct
+      tasks:
+        - task_key: bronze
+          max_retries: 0
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/bronze.py
+        - task_key: dbt
+          max_retries: 0
+          depends_on:
+            - task_key: bronze
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ./dbt
+            warehouse_id: "956f28a1a104215e"
+            catalog: github_activity
+            schema: benchmark
+            commands:
+              - dbt build --exclude resource_type:test
+              - dbt test
+      environments:
+        - environment_key: dbt
+          spec:
+            environment_version: "4"
+            dependencies:
+              - dbt-databricks==1.13.1

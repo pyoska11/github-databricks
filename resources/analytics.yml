@@ -1,0 +1,231 @@
+targets:
+  dev:
+    resources:
+      dashboards:
+        github_activity: &activity_dashboard
+          display_name: GitHub Activity - ${bundle.target}
+          file_path: ../assets/github_activity.lvdash.json
+          warehouse_id: ${var.warehouse_id}
+          dataset_catalog: ${var.catalog}
+          dataset_schema: ${bundle.target}
+      genie_spaces:
+        github_activity: &activity_genie
+          title: GitHub Activity - ${bundle.target}
+          description: Public GitHub activity for published OpenDigger archive hours with partial UTC coverage.
+          warehouse_id: ${var.warehouse_id}
+          serialized_space: |
+            {
+              "version": 2,
+              "config": {
+                "sample_questions": [
+                  {
+                    "id": "00000000000000000000000000000001",
+                    "question": [
+                      "How many published archive hours are there?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000002",
+                    "question": [
+                      "How many star events were observed in each published UTC hour?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000003",
+                    "question": [
+                      "Which five repositories had the most observed star events across the published archive hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000004",
+                    "question": [
+                      "What was the event breakdown by type across published archive hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000005",
+                    "question": [
+                      "How many hours can be compared with the previous day at the same UTC hour?"
+                    ]
+                  }
+                ]
+              },
+              "data_sources": {
+                "tables": [
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.dim_repository",
+                    "description": [
+                      "Latest observed names by stable repo_id"
+                    ],
+                    "column_configs": [
+                      {
+                        "column_name": "repo_id",
+                        "description": [
+                          "Stable numeric GitHub repository ID"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.fact_repo_activity_daily",
+                    "description": [
+                      "Observed repository event counts by UTC archive date. Check period coverage before comparing."
+                    ],
+                    "column_configs": [
+                      {
+                        "column_name": "day_utc",
+                        "description": [
+                          "UTC date of archive hours"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.fact_repo_activity_hourly",
+                    "description": [
+                      "Observed events by repository ID and UTC source archive hour"
+                    ],
+                    "column_configs": [
+                      {
+                        "column_name": "hour_utc",
+                        "description": [
+                          "UTC archive hour"
+                        ]
+                      },
+                      {
+                        "column_name": "prs_merged",
+                        "description": [
+                          "Merged close events included in prs_closed"
+                        ]
+                      },
+                      {
+                        "column_name": "source_hour",
+                        "description": [
+                          "UTC source hour formatted YYYY-MM-DD-HH"
+                        ]
+                      },
+                      {
+                        "column_name": "star_events",
+                        "description": [
+                          "Count of observed WatchEvent started activity"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.mart_data_coverage",
+                    "description": [
+                      "All expected finalized UTC archive hours and ingestion status"
+                    ],
+                    "column_configs": [
+                      {
+                        "column_name": "ingestion_status",
+                        "description": [
+                          "Missing, pending, running, failed, or complete"
+                        ]
+                      },
+                      {
+                        "column_name": "validated",
+                        "description": [
+                          "True after matching archive checksum passes dbt and publication"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.mart_event_type_hourly",
+                    "description": [
+                      "Canonical event counts by type and UTC archive hour"
+                    ],
+                    "column_configs": []
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.mart_pipeline_health",
+                    "description": [
+                      "Latest publication timestamp, lag, and coverage gaps"
+                    ],
+                    "column_configs": []
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.mart_pr_issue_activity",
+                    "description": [
+                      "Daily observed PR and issue activity per stable repository ID"
+                    ],
+                    "column_configs": []
+                  },
+                  {
+                    "identifier": "${var.catalog}.${bundle.target}.mart_repo_trending",
+                    "description": [
+                      "Star-event changes over matched published UTC hours between the latest published date and the previous day"
+                    ],
+                    "column_configs": []
+                  }
+                ]
+              },
+              "instructions": {
+                "text_instructions": [
+                  {
+                    "id": "00000000000000000000000000000064",
+                    "content": [
+                      "Treat all archive hours and dates as UTC. Coverage is partial. Use mart_data_coverage to explain missing and pending hours. A missing hour is unknown activity.",
+                      "For metrics about observed activity, use published archive hours only by joining hourly facts to mart_data_coverage on source_hour and filtering validated=true. Use repo_id to join dim_repository for the latest observed name.",
+                      "Star events count observed WatchEvent started activity. Total repository stars and net stars are unavailable. PR merges are a subset of PR closes. Language is unavailable.",
+                      "Compare periods using the same published UTC hours or report that no comparable hours exist. Explain the coverage of any period in the response. Avoid causal claims."
+                    ]
+                  }
+                ],
+                "example_question_sqls": [
+                  {
+                    "id": "00000000000000000000000000000065",
+                    "question": [
+                      "How many published archive hours are there?"
+                    ],
+                    "sql": [
+                      "SELECT count_if(validated) AS published_hours FROM ${var.catalog}.${bundle.target}.mart_data_coverage"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000066",
+                    "question": [
+                      "How many star events were observed in each published UTC hour?"
+                    ],
+                    "sql": [
+                      "SELECT a.source_hour, sum(a.star_events) AS star_events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.source_hour ORDER BY a.source_hour"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000067",
+                    "question": [
+                      "Which five repositories had the most observed star events across the published archive hours?"
+                    ],
+                    "sql": [
+                      "SELECT a.repo_id, d.repo_name, sum(a.star_events) AS star_events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nLEFT JOIN ${var.catalog}.${bundle.target}.dim_repository AS d USING (repo_id)\nWHERE c.validated GROUP BY a.repo_id, d.repo_name\nHAVING sum(a.star_events) > 0 ORDER BY star_events DESC, a.repo_id LIMIT 5"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000068",
+                    "question": [
+                      "What was the event breakdown by type across published archive hours?"
+                    ],
+                    "sql": [
+                      "SELECT a.event_type, sum(a.events) AS events\nFROM ${var.catalog}.${bundle.target}.mart_event_type_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.event_type ORDER BY a.event_type"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000069",
+                    "question": [
+                      "How many hours can be compared with the previous day at the same UTC hour?"
+                    ],
+                    "sql": [
+                      "SELECT count(*) AS comparable_hours\nFROM ${var.catalog}.${bundle.target}.mart_data_coverage AS latest JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS prior\n  ON prior.hour_utc = latest.hour_utc - interval 1 day\nWHERE latest.validated AND prior.validated\n  AND cast(latest.hour_utc AS date) = (SELECT max(cast(hour_utc AS date)) FROM ${var.catalog}.${bundle.target}.mart_data_coverage WHERE validated)"
+                    ]
+                  }
+                ]
+              }
+            }
+  prod:
+    resources:
+      dashboards:
+        activity_dashboard: *activity_dashboard
+      genie_spaces:
+        activity_genie: *activity_genie

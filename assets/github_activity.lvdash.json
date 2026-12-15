@@ -1,0 +1,435 @@
+{
+  "datasets": [
+    {
+      "name": "activity",
+      "displayName": "Observed activity by archive hour (UTC)",
+      "queryLines": [
+        "select a.hour_utc, sum(a.events) as events\nfrom fact_repo_activity_hourly a\njoin mart_data_coverage c using (source_hour)\nwhere c.validated\ngroup by a.hour_utc\norder by a.hour_utc"
+      ]
+    },
+    {
+      "name": "event_types",
+      "displayName": "Observed event types",
+      "queryLines": [
+        "select a.event_type, sum(a.events) as events\nfrom mart_event_type_hourly a\njoin mart_data_coverage c using (source_hour)\nwhere c.validated\ngroup by a.event_type"
+      ]
+    },
+    {
+      "name": "repositories",
+      "displayName": "Top repositories by observed star events",
+      "queryLines": [
+        "select coalesce(d.repo_name, cast(a.repo_id as string)) as repository, sum(a.star_events) as star_events\nfrom fact_repo_activity_hourly a\njoin mart_data_coverage c using (source_hour)\nleft join dim_repository d using (repo_id)\nwhere c.validated\ngroup by a.repo_id, d.repo_name\nhaving sum(a.star_events) > 0\norder by star_events desc, a.repo_id\nlimit 15"
+      ]
+    },
+    {
+      "name": "trend",
+      "displayName": "Star-event changes across matched UTC hours",
+      "queryLines": [
+        "select repo_name, star_events, prior_star_events, star_event_change, comparable_hours\nfrom mart_repo_trending\nwhere star_events + prior_star_events > 0\norder by star_event_change desc, repo_id\nlimit 15"
+      ]
+    },
+    {
+      "name": "health",
+      "displayName": "Publication and coverage",
+      "queryLines": [
+        "select latest_published_hour_utc, published_hours, missing_hours, pending_hours, failed_hours, publication_lag_hours\nfrom mart_pipeline_health"
+      ]
+    },
+    {
+      "name": "coverage",
+      "displayName": "Archive gaps and unpublished hours (UTC)",
+      "queryLines": [
+        "select hour_utc, ingestion_status, error_category, attempts\nfrom mart_data_coverage\nwhere not validated\norder by hour_utc desc\nlimit 100"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "activity_overview",
+      "displayName": "GitHub activity \u00b7 Partial UTC coverage",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "activity_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "hour_utc",
+                      "expression": "`hour_utc`"
+                    },
+                    {
+                      "name": "events",
+                      "expression": "`events`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "title": "Observed activity by archive hour (UTC)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "hour_utc",
+                  "displayName": "Archive hour (UTC)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "events",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "event_types_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "event_types",
+                  "fields": [
+                    {
+                      "name": "event_type",
+                      "expression": "`event_type`"
+                    },
+                    {
+                      "name": "events",
+                      "expression": "`events`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Observed event types",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "event_type",
+                  "displayName": "Type",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "events",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "repositories_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "repositories",
+                  "fields": [
+                    {
+                      "name": "repository",
+                      "expression": "`repository`"
+                    },
+                    {
+                      "name": "star_events",
+                      "expression": "`star_events`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Top repositories by observed star events",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "repository",
+                    "displayName": "Repository"
+                  },
+                  {
+                    "fieldName": "star_events",
+                    "displayName": "Star events"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "trend_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "trend",
+                  "fields": [
+                    {
+                      "name": "repo_name",
+                      "expression": "`repo_name`"
+                    },
+                    {
+                      "name": "star_events",
+                      "expression": "`star_events`"
+                    },
+                    {
+                      "name": "prior_star_events",
+                      "expression": "`prior_star_events`"
+                    },
+                    {
+                      "name": "star_event_change",
+                      "expression": "`star_event_change`"
+                    },
+                    {
+                      "name": "comparable_hours",
+                      "expression": "`comparable_hours`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Star-event changes across matched UTC hours",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "repo_name",
+                    "displayName": "Repository"
+                  },
+                  {
+                    "fieldName": "star_events",
+                    "displayName": "Latest day"
+                  },
+                  {
+                    "fieldName": "prior_star_events",
+                    "displayName": "Prior day"
+                  },
+                  {
+                    "fieldName": "star_event_change",
+                    "displayName": "Change"
+                  },
+                  {
+                    "fieldName": "comparable_hours",
+                    "displayName": "Matched hours"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "health_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "health",
+                  "fields": [
+                    {
+                      "name": "latest_published_hour_utc",
+                      "expression": "`latest_published_hour_utc`"
+                    },
+                    {
+                      "name": "published_hours",
+                      "expression": "`published_hours`"
+                    },
+                    {
+                      "name": "missing_hours",
+                      "expression": "`missing_hours`"
+                    },
+                    {
+                      "name": "pending_hours",
+                      "expression": "`pending_hours`"
+                    },
+                    {
+                      "name": "failed_hours",
+                      "expression": "`failed_hours`"
+                    },
+                    {
+                      "name": "publication_lag_hours",
+                      "expression": "`publication_lag_hours`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Publication and coverage",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "latest_published_hour_utc",
+                    "displayName": "Latest archive (UTC)"
+                  },
+                  {
+                    "fieldName": "published_hours",
+                    "displayName": "Published"
+                  },
+                  {
+                    "fieldName": "missing_hours",
+                    "displayName": "Missing"
+                  },
+                  {
+                    "fieldName": "pending_hours",
+                    "displayName": "Pending"
+                  },
+                  {
+                    "fieldName": "failed_hours",
+                    "displayName": "Failed"
+                  },
+                  {
+                    "fieldName": "publication_lag_hours",
+                    "displayName": "Lag (hours)"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "coverage_widget",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "coverage",
+                  "fields": [
+                    {
+                      "name": "hour_utc",
+                      "expression": "`hour_utc`"
+                    },
+                    {
+                      "name": "ingestion_status",
+                      "expression": "`ingestion_status`"
+                    },
+                    {
+                      "name": "error_category",
+                      "expression": "`error_category`"
+                    },
+                    {
+                      "name": "attempts",
+                      "expression": "`attempts`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Archive gaps and unpublished hours (UTC)",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "hour_utc",
+                    "displayName": "Archive hour (UTC)"
+                  },
+                  {
+                    "fieldName": "ingestion_status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "error_category",
+                    "displayName": "Error"
+                  },
+                  {
+                    "fieldName": "attempts",
+                    "displayName": "Attempts"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 12,
+            "height": 5
+          }
+        }
+      ]
+    }
+  ]
+}

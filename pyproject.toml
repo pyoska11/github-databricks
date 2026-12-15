@@ -1,0 +1,18 @@
+[project]
+name = "github-activity-lakehouse"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["requests==2.34.2", "urllib3==2.8.1"]
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "ruff==0.17.7", "databricks-sdk==0.157.0"]
+
+dbt = ["dbt-core==1.11.11", "dbt-databricks==1.13.1"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["benchmarks"]

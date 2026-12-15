@@ -1,0 +1,54 @@
+{
+  "ledger": {
+    "statement_id": "01f1f880-48b2-19bd-a963-f9c61ddf6aca",
+    "rows": [
+      {
+        "source_hour": "2026-12-15-07",
+        "status": "complete",
+        "attempts": "3",
+        "checksum": "8af2de21464f1122f2f8e28e2bc02d1edbef9ccc0933f4529c921bc5bcb2ec99",
+        "compressed_bytes": "546086931",
+        "source_rows": "760225",
+        "bronze_rows": "245732",
+        "quarantine_rows": "21",
+        "event_counts": "{\"DiscussionEvent\":\"138\",\"IssueCommentEvent\":\"78132\",\"GollumEvent\":\"274\",\"ForkEvent\":\"5331\",\"PullRequestReviewEvent\":\"35491\",\"CommitCommentEvent\":\"545\",\"PullRequestReviewCommentEvent\":\"32725\",\"IssuesEvent\":\"57230\",\"PushEvent\":\"284391\",\"PublicEvent\":\"2252\",\"WatchEvent\":\"31235\",\"MemberEvent\":\"1535\",\"DeleteEvent\":\"20914\",\"ReleaseEvent\":\"15532\",\"PullRequestEvent\":\"151936\",\"CreateEvent\":\"42564\"}",
+        "error_category": null,
+        "run_id": "942313603068097",
+        "duration_seconds": "39.919"
+      }
+    ]
+  },
+  "bronze": {
+    "statement_id": "01f1f880-4966-18b9-9a7c-ff322365a72c",
+    "rows": [
+      {
+        "source_hour": "2026-12-15-07",
+        "event_type": "ForkEvent",
+        "rows": "5331",
+        "events": "5331",
+        "fingerprint": "313166771199619270741"
+      },
+      {
+        "source_hour": "2026-12-15-07",
+        "event_type": "IssuesEvent",
+        "rows": "57230",
+        "events": "57230",
+        "fingerprint": "1163211711374552943666"
+      },
+      {
+        "source_hour": "2026-12-15-07",
+        "event_type": "PullRequestEvent",
+        "rows": "151936",
+        "events": "151936",
+        "fingerprint": "99893527273992851442"
+      },
+      {
+        "source_hour": "2026-12-15-07",
+        "event_type": "WatchEvent",
+        "rows": "31235",
+        "events": "31235",
+        "fingerprint": "1441517601292728226925"
+      }
+    ]
+  }
+}

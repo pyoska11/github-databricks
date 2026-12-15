@@ -1,0 +1,81 @@
+resources:
+  jobs:
+    github_activity:
+      name: GitHub Activity - ${bundle.target}
+      max_concurrent_runs: 1
+      timeout_seconds: 1800
+      schedule:
+        quartz_cron_expression: ${var.schedule_cron}
+        timezone_id: UTC
+        pause_status: ${var.schedule_state}
+      environments:
+        - environment_key: ingestion
+          spec:
+            environment_version: "4"
+            dependencies:
+              - requests==2.34.2
+              - urllib3==2.8.1
+        - environment_key: dbt
+          spec:
+            environment_version: "4"
+            dependencies:
+              - dbt-core==1.11.11
+              - dbt-databricks==1.13.1
+      parameters:
+        - name: hour
+          default: ""
+        - name: retention_mode
+          default: preview
+      tasks:
+        - task_key: ingest
+          environment_key: ingestion
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ../notebooks/ingest.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${bundle.target}
+              start_hour: ${var.start_hour}
+              lookback_hours: ${var.lookback_hours}
+              max_hours: ${var.max_hours}
+              run_id: "{{job.run_id}}"
+        - task_key: transform
+          depends_on:
+            - task_key: ingest
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+              - dbt run --vars '{"coverage_start":"${var.start_hour}"}'
+              - dbt test --vars '{"coverage_start":"${var.start_hour}"}'
+        - task_key: publish
+          depends_on:
+            - task_key: transform
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 180
+          notebook_task:
+            notebook_path: ../notebooks/publish.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${bundle.target}
+        - task_key: retention
+          depends_on:
+            - task_key: publish
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 180
+          notebook_task:
+            notebook_path: ../notebooks/retain.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${bundle.target}

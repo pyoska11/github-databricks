@@ -1,0 +1,25 @@
+{
+  "id": 148392017391427,
+  "schedule": {
+    "pause_status": "UNPAUSED",
+    "quartz_cron_expression": "0 0 4 * * ?",
+    "timezone_id": "UTC"
+  },
+  "max_concurrent_runs": 1,
+  "params": [
+    {
+      "default": "",
+      "name": "hour"
+    },
+    {
+      "default": "preview",
+      "name": "retention_mode"
+    }
+  ],
+  "deployment": {
+    "deployment_id": "1443727718764642",
+    "kind": "BUNDLE",
+    "metadata_file_path": "/Workspace/Users/lechihoang73@gmail.com/.bundle/github_activity/prod/state/metadata.json",
+    "version_id": "5"
+  }
+}

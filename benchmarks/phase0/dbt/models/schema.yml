@@ -1,0 +1,18 @@
+version: 2
+sources:
+  - name: benchmark
+    database: github_activity
+    schema: benchmark
+    tables:
+      - name: bronze
+models:
+  - name: silver
+    columns:
+      - name: event_id
+        data_tests: [not_null, unique]
+      - name: source_hour
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+      - name: event_time
+        data_tests: [not_null]

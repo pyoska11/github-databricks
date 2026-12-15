@@ -1,0 +1,28 @@
+with bounds as (
+    select
+        to_timestamp('{{ var("coverage_start", "2026-12-15-07") }}', 'yyyy-MM-dd-HH') as first_hour,
+        date_trunc('hour', current_timestamp() - interval 20 minutes) - interval 1 hour as last_hour
+),
+expected as (
+    select explode(sequence(first_hour, last_hour, interval 1 hour)) as hour_utc
+    from bounds where first_hour <= last_hour
+)
+select
+    cast(expected.hour_utc as timestamp_ntz) as hour_utc,
+    date_format(expected.hour_utc, 'yyyy-MM-dd-HH') as source_hour,
+    coalesce(ledger.status, 'missing') as ingestion_status,
+    coalesce(ledger.checksum = ledger.published_checksum, false)
+        as validated,
+    ledger.attempts,
+    ledger.source_rows,
+    ledger.bronze_rows,
+    ledger.quarantine_rows,
+    ledger.completed_at,
+    ledger.published_at,
+    ledger.error_category,
+    ledger.run_id,
+    ledger.duration_seconds
+from expected
+left join {{ source('github', 'ingestion_ledger') }} as ledger
+    on ledger.source = 'opendigger'
+    and ledger.source_hour = date_format(expected.hour_utc, 'yyyy-MM-dd-HH')

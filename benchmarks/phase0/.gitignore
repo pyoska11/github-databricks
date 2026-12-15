@@ -1,0 +1,4 @@
+.databricks/
+dbt/logs/
+dbt/target/
+__pycache__/

@@ -1,0 +1,30 @@
+with represented_hours as (
+    select source_hour, checksum
+    from {{ source('github', 'ingestion_ledger') }}
+    where source = 'opendigger' and status = 'complete'
+      and (archive_path is not null and completed_at >= current_timestamp() - interval 7 days
+           or not (checksum <=> published_checksum))
+),
+expected as (
+    select bronze.source_hour, bronze.checksum, bronze.event_id, bronze.event_type,
+           bronze.event_time, bronze.repo_id, bronze.repo_name, bronze.action, bronze.merged
+    from {{ source('github', 'bronze') }} as bronze
+    join represented_hours using (source_hour, checksum)
+    where bronze.source = 'opendigger' and bronze.quarantine_reason is null
+    qualify row_number() over (
+        partition by bronze.source_hour, bronze.event_id
+        order by bronze.event_time, bronze.event_type, bronze.repo_id, bronze.repo_name,
+                 bronze.action, bronze.merged
+    ) = 1
+),
+actual as (
+    select silver.source_hour, silver.checksum, silver.event_id, silver.event_type,
+           silver.event_time, silver.repo_id, silver.repo_name, silver.action, silver.merged
+    from {{ ref('silver_observations') }} as silver
+    join represented_hours using (source_hour)
+),
+missing as (select * from expected except all select * from actual),
+unexpected as (select * from actual except all select * from expected)
+select * from missing
+union all
+select * from unexpected

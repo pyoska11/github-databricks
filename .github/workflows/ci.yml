@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.10.6
+      - run: uv sync --locked --group dbt
+      - run: uv run --no-sync ruff check src notebooks tests scripts
+      - run: uv run --no-sync ruff format --check src notebooks tests scripts
+      - run: uv run --no-sync pytest
+      - name: Parse dbt models and tests
+        env:
+          DATABRICKS_HOST: example.cloud.databricks.com
+        run: |
+          mkdir -p "$RUNNER_TEMP/dbt"
+          cp dbt/profiles.yml.example "$RUNNER_TEMP/dbt/profiles.yml"
+          uv run --no-sync dbt parse --project-dir dbt --profiles-dir "$RUNNER_TEMP/dbt"

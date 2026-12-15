@@ -1,0 +1,7 @@
+name: github_activity_benchmark
+version: "1.0.0"
+config-version: 2
+profile: github_activity_benchmark
+models:
+  github_activity_benchmark:
+    +materialized: table

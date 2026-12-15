@@ -1,0 +1,41 @@
+{
+  "statement_id": "01f1f883-444e-1d32-ac2e-7e35d8025ec4",
+  "operations": [
+    {
+      "version": "8",
+      "operation": "WRITE",
+      "params": {
+        "predicate": "(source_hour IN ('2026-12-15-07', '2026-12-15-09'))",
+        "partitionBy": "[]",
+        "clusterBy": "[]",
+        "statsOnLoad": "false",
+        "mode": "Overwrite",
+        "clusteringOnWriteStatus": null
+      }
+    },
+    {
+      "version": "6",
+      "operation": "WRITE",
+      "params": {
+        "predicate": "false",
+        "partitionBy": "[]",
+        "clusterBy": "[]",
+        "statsOnLoad": "false",
+        "mode": "Overwrite",
+        "clusteringOnWriteStatus": null
+      }
+    },
+    {
+      "version": "4",
+      "operation": "WRITE",
+      "params": {
+        "predicate": "false",
+        "partitionBy": "[]",
+        "clusterBy": "[]",
+        "statsOnLoad": "false",
+        "mode": "Overwrite",
+        "clusteringOnWriteStatus": null
+      }
+    }
+  ]
+}

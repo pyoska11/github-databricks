@@ -1,0 +1,90 @@
+{
+  "ledger": {
+    "statement_id": "01f1f883-6a21-137d-b37c-044e02dbb7d5",
+    "rows": [
+      {
+        "source_hour": "2026-12-15-09",
+        "status": "complete",
+        "attempts": "1",
+        "checksum": "2d30d1357be21113bdf600c4d8685802453c31b146c9b873661d37b4e58afeaa",
+        "compressed_bytes": "550596491",
+        "source_rows": "772407",
+        "bronze_rows": "257701",
+        "quarantine_rows": "8",
+        "event_counts": "{\"DiscussionEvent\":\"214\",\"IssueCommentEvent\":\"81189\",\"GollumEvent\":\"360\",\"ForkEvent\":\"5469\",\"PullRequestReviewEvent\":\"42772\",\"CommitCommentEvent\":\"547\",\"PullRequestReviewCommentEvent\":\"22019\",\"IssuesEvent\":\"64233\",\"PushEvent\":\"282473\",\"PublicEvent\":\"2511\",\"WatchEvent\":\"29255\",\"MemberEvent\":\"1788\",\"DeleteEvent\":\"21096\",\"ReleaseEvent\":\"17071\",\"PullRequestEvent\":\"158744\",\"CreateEvent\":\"42666\"}",
+        "error_category": null,
+        "run_id": "892322687421824",
+        "duration_seconds": "39.575"
+      }
+    ]
+  },
+  "bronze": {
+    "statement_id": "01f1f883-6ab6-16d7-98ef-118ab8cb27ab",
+    "rows": [
+      {
+        "source_hour": "2026-12-15-09",
+        "event_type": "ForkEvent",
+        "rows": "5469",
+        "events": "5469",
+        "fingerprint": "-723282214327746181254"
+      },
+      {
+        "source_hour": "2026-12-15-09",
+        "event_type": "IssuesEvent",
+        "rows": "64233",
+        "events": "64233",
+        "fingerprint": "-473748437185227509096"
+      },
+      {
+        "source_hour": "2026-12-15-09",
+        "event_type": "PullRequestEvent",
+        "rows": "158744",
+        "events": "158744",
+        "fingerprint": "3246004679166923501637"
+      },
+      {
+        "source_hour": "2026-12-15-09",
+        "event_type": "WatchEvent",
+        "rows": "29255",
+        "events": "29255",
+        "fingerprint": "-1248122786380028402377"
+      }
+    ]
+  },
+  "silver": {
+    "statement_id": "01f1f883-6bd9-19ee-80f2-4aa8c2a9d468",
+    "rows": [
+      {
+        "source_hour": "2026-12-15-09",
+        "events": "257693",
+        "fingerprint": "1157819755190458278454"
+      }
+    ]
+  },
+  "gold": {
+    "statement_id": "01f1f883-6c7a-1478-99ba-88ceffc68ce0",
+    "rows": [
+      {
+        "hour_utc": "2026-12-15T09:00:00.000",
+        "repositories": "63754",
+        "events": "257693",
+        "fingerprint": "-764795797320258008301"
+      }
+    ]
+  },
+  "coverage": {
+    "statement_id": "01f1f883-6d20-10f3-8f9f-d34141913cb1",
+    "rows": [
+      {
+        "ingestion_status": "complete",
+        "validated": "true",
+        "hours": "1"
+      },
+      {
+        "ingestion_status": "missing",
+        "validated": "false",
+        "hours": "4"
+      }
+    ]
+  }
+}

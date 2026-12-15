@@ -1,0 +1,134 @@
+{
+  "bronze": {
+    "storage": {
+      "statement_id": "01f1f87f-701b-1f21-87dd-27d8a565eaa1",
+      "rows": [
+        {
+          "numFiles": "1",
+          "sizeInBytes": "3966502"
+        }
+      ]
+    },
+    "counts": {
+      "statement_id": "01f1f87f-709f-18d1-88c1-81eb701ef5dd",
+      "rows": [
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "ForkEvent",
+          "rows": "4823",
+          "events": "4823",
+          "fingerprint": "44451032180317276312"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "IssuesEvent",
+          "rows": "60452",
+          "events": "60452",
+          "fingerprint": "1383223900802092777190"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "PullRequestEvent",
+          "rows": "158214",
+          "events": "158214",
+          "fingerprint": "-851547848414269310497"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "WatchEvent",
+          "rows": "21248",
+          "events": "21248",
+          "fingerprint": "-851484194763167121003"
+        }
+      ]
+    }
+  },
+  "silver": {
+    "storage": {
+      "statement_id": "01f1f87f-7131-1174-b929-45da8fb33131",
+      "rows": [
+        {
+          "numFiles": "1",
+          "sizeInBytes": "3960288"
+        }
+      ]
+    },
+    "counts": {
+      "statement_id": "01f1f87f-71be-1436-810a-f63992879289",
+      "rows": [
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "ForkEvent",
+          "rows": "4816",
+          "events": "4816",
+          "fingerprint": "880082692431250651190"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "IssuesEvent",
+          "rows": "60452",
+          "events": "60452",
+          "fingerprint": "13854953325959613059"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "PullRequestEvent",
+          "rows": "158214",
+          "events": "158214",
+          "fingerprint": "2056364636755828864326"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "WatchEvent",
+          "rows": "21248",
+          "events": "21248",
+          "fingerprint": "-171883004983053712414"
+        }
+      ]
+    }
+  },
+  "gold": {
+    "storage": {
+      "statement_id": "01f1f87f-725a-132b-893b-2399fb9d89a2",
+      "rows": [
+        {
+          "numFiles": "1",
+          "sizeInBytes": "340193"
+        }
+      ]
+    },
+    "counts": {
+      "statement_id": "01f1f87f-72d5-16fa-a48a-e4ad53d3123d",
+      "rows": [
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "ForkEvent",
+          "rows": "3484",
+          "events": "4816",
+          "fingerprint": "396027308864259054774"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "IssuesEvent",
+          "rows": "10996",
+          "events": "60452",
+          "fingerprint": "1006688891257283726170"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "PullRequestEvent",
+          "rows": "46789",
+          "events": "158214",
+          "fingerprint": "-238302606442866110839"
+        },
+        {
+          "source_hour": "2026-12-14-12",
+          "event_type": "WatchEvent",
+          "rows": "11619",
+          "events": "21248",
+          "fingerprint": "-48779235785898690290"
+        }
+      ]
+    }
+  }
+}

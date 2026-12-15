@@ -1,0 +1,11 @@
+{
+  "job": "148392017391427",
+  "dashboard": {
+    "id": "01f1f882fe41109bba25a125039a4198",
+    "url": "https://dbc-2b5c4769-7757.cloud.databricks.com/dashboardsv3/01f1f882fe41109bba25a125039a4198/published?w=3585137519370384"
+  },
+  "genie": {
+    "id": "01f1f88359a8135d9ed9a766d63ff85a",
+    "url": "https://dbc-2b5c4769-7757.cloud.databricks.com/genie/rooms/01f1f88359a8135d9ed9a766d63ff85a?w=3585137519370384"
+  }
+}

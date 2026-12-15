@@ -1,0 +1,105 @@
+# GitHub Activity Intelligence Lakehouse — Implementation Plan
+
+## 1. Goal and constraints
+Build an end-to-end, periodically refreshed GitHub public activity analytics project on Databricks Free Edition, with native Genie for natural-language analytics. The coding agent owns implementation, deployment, monitoring, debugging and verification. Do not require the user to inspect the Databricks UI unless an essential capability cannot be accessed via API.
+
+- Use existing OAuth profile `DEFAULT` and existing serverless SQL warehouse `956f28a1a104215e`; verify both before use.
+- Workspace: `https://dbc-2b5c4769-7757.cloud.databricks.com`.
+- Preserve all existing Olist catalogs, jobs, schedules and data. Never modify or delete them.
+- Use a new catalog `github_activity`, separate dev/prod schemas and unique bundle deployment paths. Default to dev; do not enable production schedules until acceptance gates pass.
+- Free Edition only; no paid services, external paid LLMs, local Spark, Docker, Airflow, custom agent framework or continuously running compute.
+- Prefer maintained packages and native capabilities over custom implementations: Databricks CLI/SDK, requests with urllib3 retry, PySpark, dbt-databricks, pytest, uv. Check compatibility and pin dependencies. Never expose tokens or commit credentials.
+- Read this entire plan and existing repository before changing code. If starting from a reference repository, preserve its license/attribution and reuse only relevant generic components.
+
+## 2. Phase 0 — Capability checks and benchmark (mandatory first)
+- [x] Verify `databricks auth profiles`, `current-user me`, `jobs list`, `warehouses list`, `catalogs list`, CLI version and Python/uv versions.
+- [x] Verify SQL execution with SELECT 1 (valid statement wait timeout, poll if pending), serverless notebook/job execution, Unity Catalog table/volume writes, bundle validation/deployment and Genie API availability. Use isolated project resources only.
+- [x] Inspect current official Free Edition limitations and available SDK/CLI commands. Do not assume outbound domains, Genie APIs, dbt task types or unattended authentication are supported.
+- [x] Validate OpenDigger archive and manifest URLs against upstream documentation. Candidate test file: `https://gharchive.open-digger.net/2026-12-14-12.json.gz` (observed ~473 MiB compressed on user's Mac; not a completed download). Test a recent finalized hour too. Verify manifest format, checksum and publication delay where available.
+- [x] Test direct outbound download from serverless using bounded connect/read timeouts. Stream to an isolated Unity Catalog volume using supported APIs; never load the whole file into driver memory. Validate gzip integrity and checksum if published. Record HTTP status, bytes, duration, and failures.
+- [x] If outbound blocked, test a bounded local download/upload for benchmark only. For unattended ingestion, evaluate GitHub Actions with supported secure authentication and available free quota; do not copy personal OAuth caches into CI or assume PAT/service principals are available. If no viable unattended route, stop and report blocker before building production ingestion.
+- [x] Process one complete hourly file through minimal Bronze → Silver → Gold and quality checks. Measure download, upload (if applicable), compute startup, parsing, writes, dbt build, tests and total wall time separately. Record event counts by type, compressed/uncompressed bytes where measurable, Delta storage size and observed quota errors. Distinguish wall time from billable/actual compute metrics; mark unavailable metrics explicitly.
+- [x] Verify replay of the same hour creates no duplicate logical events or inflated metrics. Run a second distinct hour if quota permits; no unbounded retries.
+- [x] Write `reports/benchmark.md` with real measurements, commands, run IDs, evidence and a recommended sustainable cadence. Never fabricate quota or performance numbers.
+
+Phase 0 evidence is tracked in [reports/benchmark.md](reports/benchmark.md). The direct serverless download succeeded, so the conditional local staging and GitHub Actions fallback were unnecessary. The replay passed with matching warehouse fingerprints. The distinct finalized hour passed in Lakeflow run `133808992351158`. The initial pilot is one archive per day and one per run. Higher cadence requires observed quota headroom.
+
+### Scale gate
+Start with 1 hour, then 4, 6, 12 and 24 hourly files per day only if prior stages are stable and quota permits. At ~473 MiB/hour, 24 hours is ~11.1 GiB compressed; this is an extrapolation from one file, not a guaranteed daily size. A job every 6 hours must process all six missing hours for full coverage; four sampled hours/day is not full coverage. Prefer bounded catch-up of contiguous hours, with explicit coverage and lag. Do not promise full coverage until verified. Stop scaling on quota errors or repeated failures; preserve checkpoints and resume after recovery. No large historical backfill before benchmark approval.
+
+## 3. Target architecture
+OpenDigger hourly archives → bounded ingestion → Unity Catalog volume / Bronze Delta → dbt Silver → dbt Gold → Databricks AI/BI dashboard + native Genie.
+
+Lakeflow Jobs orchestrates ingestion, transformations, tests and publication. Databricks Declarative Automation Bundles (Asset Bundles) deploy resources. CLI/SDK provide operational monitoring. GH Archive may be used as a separately labeled comparison/fallback only after evaluating coverage and compatibility; never silently substitute incomplete data. GitHub REST API enrichment is optional and rate-limited, not the primary event feed.
+
+## 4. Repository layout (adapt existing structure rather than duplicating it)
+```
+PLAN.md
+AGENTS.md
+README.md
+pyproject.toml
+uv.lock
+databricks.yml
+resources/                  # jobs, dashboard and supported deployment resources
+src/github_activity/       # source client, ingestion, checkpoint logic
+notebooks/                  # thin serverless entrypoints if required
+dbt/                       # models, sources, tests, macros, profiles template
+scripts/                    # thin operational CLI only where native tools insufficient
+tests/
+reports/
+docs/
+.github/workflows/          # CI, optional authenticated ingestion/deployment
+```
+Keep configuration centralized; use bundle variables and environment-specific targets. Do not hardcode secrets. Avoid unnecessary wrappers around SDK/CLI.
+
+Implementation and acceptance evidence is tracked in [reports/implementation.md](reports/implementation.md).
+
+## 5. Phase 1 — Ingestion and Bronze
+- [x] Define UTC hourly partitions and durable ingestion ledger: source, hour, URL, checksum/version, status, attempts, bytes, row count, timestamps, error category and run ID.
+- [x] Discover finalized missing hours with bounded lookback and max hours per run; handle gaps, late publication, 404, 429, 5xx and network failures distinctly. Use exponential backoff with jitter and respect Retry-After; cap retries and total runtime.
+- [x] Download streaming/chunked with integrity validation; avoid partial files being marked complete. Use supported volume/file APIs, no unsafe driver collection. Retain source metadata and raw payload for retained event types. Document whether raw archive or all event types are retained; do not label filtered Bronze as complete raw coverage.
+- [x] Use explicit minimal schema and preserve unknown fields where appropriate. Quarantine malformed records with reason; avoid silently dropping them.
+- [x] Ensure idempotent writes by stable event ID and/or deterministic source-hour replacement with safe recovery. Handle crash between data commit and ledger update. Prevent overlapping ingestion runs.
+- [x] Initial focus: WatchEvent (star activity), ForkEvent, PullRequestEvent, IssuesEvent; optionally PushEvent only if benchmark supports it. Keep coverage/count metadata for all observed types when feasible.
+- [x] Retention: propose 7 days for raw archives/Bronze, longer for compact Silver/Gold; implement explicit project-scoped cleanup only after validation. Do not use aggressive VACUUM or delete unrelated data.
+
+## 6. Phase 2 — dbt transformation and data model
+- [x] Configure dbt-databricks with secure supported authentication and serverless warehouse; separate dev/prod schemas. Prefer native dbt job task if supported; otherwise supported serverless execution path.
+- [x] Silver: normalized events with event_id, event_type, event_time UTC, repo_id/name, action and necessary fields; deduplicate, validate timestamps and handle schema evolution. Preserve repository identity across renames via repo_id. Minimize personal data; do not retain unnecessary actor identifiers or event text.
+- [x] Gold: `fact_repo_activity_hourly`, `fact_repo_activity_daily`, `dim_repository`, `mart_repo_trending`, `mart_pr_issue_activity`, `mart_data_coverage` (names adaptable).
+- [x] Incremental models must reprocess affected hours/days for late arrivals and corrections; avoid double-counting on retries. Use dbt built-in incremental strategies/macros where suitable. Avoid full refresh in scheduled runs.
+- [x] Define metrics: observed star events (not net stars or current total stars), forks, PR opened/closed/merged where payload supports it, issues opened/closed, active repositories, growth vs comparable covered periods. Do not infer language from events unless enriched; missing language is unknown. Optional GitHub API enrichment for selected repos with caching, pagination, rate-limit handling and snapshot timestamps.
+- [x] Add dbt tests: uniqueness, not-null, accepted values, relationships, freshness/coverage, reconciliation between layers, nonnegative counts. Test late arrivals, duplicate replay, missing hours, malformed records and incremental/full recomputation equivalence on a small fixture.
+
+## 7. Phase 3 — Orchestration and operations
+- [x] Create one project-scoped Lakeflow Job with dependency chain: ingestion → dbt build/tests → coverage/health publication. Use native retry, timeout, max concurrent runs=1 and notifications where supported. Schedule initially paused.
+- [x] Configure bounded batch size and schedule based on benchmark; target every 6 hours only if sustainable. Track missing hours and lag rather than silently skipping. Do not start SQL warehouse manually for prolonged idle periods.
+- [x] Agent uses `databricks bundle validate -t dev`, `bundle deploy -t dev`, `bundle run -t dev <job-key>` and supported jobs get-run/get-run-output commands or SDK. Poll with backoff; inspect task-level errors and terminal result. Distinguish deployment success from actual data execution success.
+- [x] On transient failure retry at most twice; on code failure diagnose, patch, test and redeploy at most three attempts per issue. Stop on auth, quota, unsupported feature, destructive action or persistent upstream failure; report exact blocker. Never retry quota errors in a tight loop.
+- [x] Verify SQL results, ledger, freshness, coverage, dbt test outcomes and run duration after deployment. Record resource IDs and run IDs in report, not secrets.
+- [x] Add health view/report with last successful run, lag, missing hours, failed hours, event counts and duration. Use native monitoring rather than building a custom monitoring service.
+
+## 8. Phase 4 — Dashboard and native Genie
+- [x] Build Databricks AI/BI dashboard on Gold: activity over time, top repositories, event-type breakdown, trends, coverage/freshness and missing hours. Explicitly label partial/sampled data and UTC.
+- [x] Create native Genie space/agent using supported API/SDK if available; no LangGraph, custom chatbot or external LLM. If creation/configuration API unavailable on Free, provide exact minimal UI steps and report this limitation rather than claiming automation.
+- [x] Provide table/column descriptions, joins, metric definitions, trusted example SQL and instructions to respect coverage, distinguish star events from total stars, avoid unsupported causal claims and acknowledge missing data.
+- [x] Evaluate at least 10 questions against verified SQL results (top repos, hourly/daily trends, PR activity, missing hours, comparison periods). Record accuracy, failures and limitations. Genie should query curated Gold data, not large raw archives by default.
+- [x] Verify dashboard/Genie deployment and refresh behavior; do not assume native Genie autonomously monitors or repairs pipelines.
+
+## 9. Phase 5 — CI/CD and documentation
+- [x] CI: uv sync, lint/format, pytest, dbt parse/compile where supported, bundle validation where authentication is available. Use small fixtures; no full data download in CI.
+- [x] Optional deployment workflow only with verified supported unattended credentials; otherwise local OAuth deployment is acceptable and document limitation. Never store OAuth cache or secrets in repo/logs. Do not enable paid runners/services.
+- [x] README: architecture, setup, commands, data source/license/coverage limitations, data model, scheduling, monitoring, Genie examples, benchmark results, recovery and project-only cleanup.
+- [x] AGENTS.md: instruct future agents to use CLI/SDK, verify actual runs, protect Olist, respect quota, and report blockers rather than asking user to inspect UI unnecessarily.
+
+## 10. Definition of done and handoff
+- [x] Benchmark report with measured evidence and sustainable cadence.
+- [x] End-to-end dev run succeeds with real data; rerun same hour is idempotent; missing hour recovery and late-data update verified.
+- [x] Gold metrics reconcile with Silver; coverage is visible; all required tests pass.
+- [x] Scheduled cloud execution verified without Mac if supported; otherwise clearly mark unresolved authentication/network dependency.
+- [x] Dashboard and Genie validated, or exact unsupported capability documented with minimal manual workaround.
+- [x] Production schedule enabled only after above gates and quota review; no Olist resources modified.
+- [x] Final report: implemented files, architecture decisions, actual commands/run IDs, data volumes, timing, tests, quota observations, known issues, and next actions. Never claim success without evidence.
+
+## Agent execution instruction
+Execute phases in order, starting with capability checks and the one-hour benchmark. Continue autonomously through safe, reversible dev work when gates pass. Prefer simple native solutions and packages. Do not ask for routine approvals; request user input only for essential authentication, unsupported capabilities, irreversible changes or decisions involving cost. If benchmark fails, document evidence and propose the smallest viable adjustment rather than blindly implementing the rest. Keep PLAN.md checkboxes updated as work is verified.

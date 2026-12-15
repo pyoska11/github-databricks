@@ -1,0 +1,43 @@
+bundle:
+  name: github_activity
+
+include:
+  - resources/*.yml
+
+workspace:
+  profile: DEFAULT
+  root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+sync:
+  exclude:
+    - benchmarks/**
+    - reports/**
+    - PLAN.md
+    - scripts/**
+    - tests/*.py
+
+variables:
+  catalog:
+    default: github_activity
+  warehouse_id:
+    default: "956f28a1a104215e"
+  start_hour:
+    default: "2026-12-15-07"
+  lookback_hours:
+    default: "12"
+  max_hours:
+    default: "1"
+  schedule_cron:
+    default: "0 0 4 * * ?"
+  schedule_state:
+    default: PAUSED
+
+targets:
+  dev:
+    default: true
+  prod:
+    mode: production
+    variables:
+      schedule_state: UNPAUSED
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
