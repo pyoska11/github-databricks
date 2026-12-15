@@ -1,11 +1,17 @@
 with bounds as (
     select
         to_timestamp('{{ var("coverage_start", "2026-12-15-07") }}', 'yyyy-MM-dd-HH') as first_hour,
-        date_trunc('hour', current_timestamp() - interval 20 minutes) - interval 1 hour as last_hour
+        date_trunc('hour', current_timestamp() - interval 20 minutes) as last_hour
 ),
 expected as (
     select explode(sequence(first_hour, last_hour, interval 1 hour)) as hour_utc
     from bounds where first_hour <= last_hour
+    union
+    select to_timestamp(ledger.source_hour, 'yyyy-MM-dd-HH') as hour_utc
+    from {{ source('github', 'ingestion_ledger') }} as ledger
+    cross join bounds
+    where ledger.source = 'opendigger'
+      and to_timestamp(ledger.source_hour, 'yyyy-MM-dd-HH') <= bounds.last_hour
 )
 select
     cast(expected.hour_utc as timestamp_ntz) as hour_utc,

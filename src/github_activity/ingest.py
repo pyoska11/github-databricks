@@ -6,8 +6,6 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from pyspark.sql import functions as F
-
 from github_activity.archive import archive_url, download, error_category, session
 
 SOURCE = "opendigger"
@@ -65,6 +63,25 @@ def discover(spark, target, start_hour, lookback_hours, limit, replay, now):
             raise ValueError("Replay requires a finalized archive hour")
         return [replay]
     first = max(hour_key(start_hour), cutoff - timedelta(hours=lookback_hours))
+    recoverable = [
+        row.source_hour
+        for row in spark.sql(
+            f"""
+            SELECT source_hour
+            FROM {target}.ingestion_ledger
+            WHERE source = :source
+              AND (status IN ('pending', 'failed')
+                   OR (status = 'running' AND updated_at < current_timestamp() - INTERVAL 60 MINUTES))
+              AND source_hour < :cutoff
+            ORDER BY source_hour
+            LIMIT {limit}
+        """,
+            args={
+                "source": SOURCE,
+                "cutoff": cutoff.strftime(HOUR_FORMAT),
+            },
+        ).collect()
+    ]
     known = {
         row.source_hour
         for row in spark.sql(
@@ -80,10 +97,13 @@ def discover(spark, target, start_hour, lookback_hours, limit, replay, now):
         (first + timedelta(hours=offset)).strftime(HOUR_FORMAT)
         for offset in range(int((cutoff - first).total_seconds() // 3600))
     ]
-    return [hour for hour in hours if hour not in known][:limit]
+    eligible = [hour for hour in hours if hour not in known]
+    return list(dict.fromkeys([*recoverable, *eligible]))[:limit]
 
 
 def write_bronze(spark, target, hour, archive):
+    from pyspark.sql import functions as F
+
     records = spark.read.text(str(archive.path)).select(
         "value", F.from_json("value", EVENT_SCHEMA).alias("event")
     )

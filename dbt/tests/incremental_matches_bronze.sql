@@ -21,7 +21,7 @@ actual as (
     select silver.source_hour, silver.checksum, silver.event_id, silver.event_type,
            silver.event_time, silver.repo_id, silver.repo_name, silver.action, silver.merged
     from {{ ref('silver_observations') }} as silver
-    join represented_hours using (source_hour)
+    join represented_hours using (source_hour, checksum)
 ),
 missing as (select * from expected except all select * from actual),
 unexpected as (select * from actual except all select * from expected)

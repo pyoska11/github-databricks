@@ -21,31 +21,91 @@ targets:
                   {
                     "id": "00000000000000000000000000000001",
                     "question": [
-                      "How many published archive hours are there?"
+                      "How many archive hours have passed validation and been published so far?"
                     ]
                   },
                   {
                     "id": "00000000000000000000000000000002",
                     "question": [
-                      "How many star events were observed in each published UTC hour?"
+                      "For each published archive hour, return the UTC source hour and observed star-event count, ordered by hour."
                     ]
                   },
                   {
                     "id": "00000000000000000000000000000003",
                     "question": [
-                      "Which five repositories had the most observed star events across the published archive hours?"
+                      "List the top five repositories by observed stars in published hours. Return repo ID, name, and star events. Break ties by ascending repo ID."
                     ]
                   },
                   {
                     "id": "00000000000000000000000000000004",
                     "question": [
-                      "What was the event breakdown by type across published archive hours?"
+                      "Across the validated archive hours, list each event type and its total observed count, sorted alphabetically."
                     ]
                   },
                   {
                     "id": "00000000000000000000000000000005",
                     "question": [
-                      "How many hours can be compared with the previous day at the same UTC hour?"
+                      "How many matched UTC hours do the latest published date and the previous day share?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000006",
+                    "question": [
+                      "How many issues were opened and how many were closed in all published hours? Give both totals in that order."
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000007",
+                    "question": [
+                      "How many pull requests were opened and closed in published hours, how many have unknown merge status, and what merged total can be reported?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000008",
+                    "question": [
+                      "How many distinct repositories had any observed activity in published archive hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000009",
+                    "question": [
+                      "How many finalized archive hours currently have ingestion status missing?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000010",
+                    "question": [
+                      "Return UTC date and total observed events for each day, counting only published hours. Sort by UTC date."
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000011",
+                    "question": [
+                      "Which ten repositories had the most observed fork events in published hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000012",
+                    "question": [
+                      "Which repositories had the most total observed events in published hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000013",
+                    "question": [
+                      "What were the daily observed star-event totals by UTC date?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000014",
+                    "question": [
+                      "What is the latest pipeline health, including publication lag, missing hours, pending hours, and failed hours?"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000015",
+                    "question": [
+                      "How many quarantined events were present in validated published hours?"
                     ]
                   }
                 ]
@@ -93,9 +153,15 @@ targets:
                         ]
                       },
                       {
+                        "column_name": "prs_merge_status_unknown",
+                        "description": [
+                          "Closed pull request events whose merge status is absent from the source payload"
+                        ]
+                      },
+                      {
                         "column_name": "prs_merged",
                         "description": [
-                          "Merged close events included in prs_closed"
+                          "Null when any close event has unknown merge status; the upstream feed does not currently provide payload.pull_request.merged"
                         ]
                       },
                       {
@@ -169,55 +235,145 @@ targets:
                     "content": [
                       "Treat all archive hours and dates as UTC. Coverage is partial. Use mart_data_coverage to explain missing and pending hours. A missing hour is unknown activity.",
                       "For metrics about observed activity, use published archive hours only by joining hourly facts to mart_data_coverage on source_hour and filtering validated=true. Use repo_id to join dim_repository for the latest observed name.",
-                      "Star events count observed WatchEvent started activity. Total repository stars and net stars are unavailable. PR merges are a subset of PR closes. Language is unavailable.",
-                      "Compare periods using the same published UTC hours or report that no comparable hours exist. Explain the coverage of any period in the response. Avoid causal claims."
+                      "Star events count observed WatchEvent started activity. Total repository stars and net stars are unavailable. The OpenDigger payload inspected for this project omits payload.pull_request.merged, so PR merge counts are unknown and shown as null, never zero. Language is unavailable.",
+                      "Compare periods using the same published UTC hours or report that no comparable hours exist. Explain the coverage of any period in the response. Avoid causal claims. When reporting merged PR totals across groups or periods, return null if any closed PR has unknown merge status; never sum known rows and present that partial result as a complete total."
                     ]
                   }
                 ],
                 "example_question_sqls": [
                   {
-                    "id": "00000000000000000000000000000065",
+                    "id": "00000000000000000000000000000101",
                     "question": [
-                      "How many published archive hours are there?"
+                      "How many archive hours have passed validation and been published so far?"
                     ],
                     "sql": [
                       "SELECT count_if(validated) AS published_hours FROM ${var.catalog}.${bundle.target}.mart_data_coverage"
                     ]
                   },
                   {
-                    "id": "00000000000000000000000000000066",
+                    "id": "00000000000000000000000000000102",
                     "question": [
-                      "How many star events were observed in each published UTC hour?"
+                      "For each published archive hour, return the UTC source hour and observed star-event count, ordered by hour."
                     ],
                     "sql": [
                       "SELECT a.source_hour, sum(a.star_events) AS star_events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.source_hour ORDER BY a.source_hour"
                     ]
                   },
                   {
-                    "id": "00000000000000000000000000000067",
+                    "id": "00000000000000000000000000000103",
                     "question": [
-                      "Which five repositories had the most observed star events across the published archive hours?"
+                      "List the top five repositories by observed stars in published hours. Return repo ID, name, and star events. Break ties by ascending repo ID."
                     ],
                     "sql": [
                       "SELECT a.repo_id, d.repo_name, sum(a.star_events) AS star_events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nLEFT JOIN ${var.catalog}.${bundle.target}.dim_repository AS d USING (repo_id)\nWHERE c.validated GROUP BY a.repo_id, d.repo_name\nHAVING sum(a.star_events) > 0 ORDER BY star_events DESC, a.repo_id LIMIT 5"
                     ]
                   },
                   {
-                    "id": "00000000000000000000000000000068",
+                    "id": "00000000000000000000000000000104",
                     "question": [
-                      "What was the event breakdown by type across published archive hours?"
+                      "Across the validated archive hours, list each event type and its total observed count, sorted alphabetically."
                     ],
                     "sql": [
                       "SELECT a.event_type, sum(a.events) AS events\nFROM ${var.catalog}.${bundle.target}.mart_event_type_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY a.event_type ORDER BY a.event_type"
                     ]
                   },
                   {
-                    "id": "00000000000000000000000000000069",
+                    "id": "00000000000000000000000000000105",
                     "question": [
-                      "How many hours can be compared with the previous day at the same UTC hour?"
+                      "How many matched UTC hours do the latest published date and the previous day share?"
                     ],
                     "sql": [
                       "SELECT count(*) AS comparable_hours\nFROM ${var.catalog}.${bundle.target}.mart_data_coverage AS latest JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS prior\n  ON prior.hour_utc = latest.hour_utc - interval 1 day\nWHERE latest.validated AND prior.validated\n  AND cast(latest.hour_utc AS date) = (SELECT max(cast(hour_utc AS date)) FROM ${var.catalog}.${bundle.target}.mart_data_coverage WHERE validated)"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000106",
+                    "question": [
+                      "How many issues were opened and how many were closed in all published hours? Give both totals in that order."
+                    ],
+                    "sql": [
+                      "SELECT sum(a.issues_opened), sum(a.issues_closed)\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000107",
+                    "question": [
+                      "How many pull requests were opened and closed in published hours, how many have unknown merge status, and what merged total can be reported?"
+                    ],
+                    "sql": [
+                      "SELECT sum(a.prs_opened) AS prs_opened, sum(a.prs_closed) AS prs_closed, sum(a.prs_merge_status_unknown) AS merge_status_unknown, CASE WHEN sum(a.prs_merge_status_unknown) > 0 THEN CAST(NULL AS BIGINT) ELSE sum(a.prs_merged) END AS prs_merged\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000108",
+                    "question": [
+                      "How many distinct repositories had any observed activity in published archive hours?"
+                    ],
+                    "sql": [
+                      "SELECT count(DISTINCT a.repo_id)\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour) WHERE c.validated"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000109",
+                    "question": [
+                      "How many finalized archive hours currently have ingestion status missing?"
+                    ],
+                    "sql": [
+                      "SELECT count_if(ingestion_status = 'missing') FROM ${var.catalog}.${bundle.target}.mart_data_coverage"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000110",
+                    "question": [
+                      "Return UTC date and total observed events for each day, counting only published hours. Sort by UTC date."
+                    ],
+                    "sql": [
+                      "SELECT cast(a.hour_utc AS date) AS day_utc, sum(a.events) AS events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly AS a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage AS c USING (source_hour)\nWHERE c.validated GROUP BY ALL ORDER BY day_utc"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000111",
+                    "question": [
+                      "Which ten repositories had the most observed fork events in published hours?"
+                    ],
+                    "sql": [
+                      "SELECT coalesce(d.repo_name, cast(a.repo_id AS string)) AS repository, sum(a.forks) AS forks\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage c USING (source_hour)\nLEFT JOIN ${var.catalog}.${bundle.target}.dim_repository d USING (repo_id)\nWHERE c.validated GROUP BY a.repo_id,d.repo_name HAVING sum(a.forks)>0 ORDER BY forks DESC,a.repo_id LIMIT 10"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000112",
+                    "question": [
+                      "Which repositories had the most total observed events in published hours?"
+                    ],
+                    "sql": [
+                      "SELECT coalesce(d.repo_name, cast(a.repo_id AS string)) AS repository, sum(a.events) AS events\nFROM ${var.catalog}.${bundle.target}.fact_repo_activity_hourly a JOIN ${var.catalog}.${bundle.target}.mart_data_coverage c USING (source_hour)\nLEFT JOIN ${var.catalog}.${bundle.target}.dim_repository d USING (repo_id)\nWHERE c.validated GROUP BY a.repo_id,d.repo_name ORDER BY events DESC,a.repo_id LIMIT 10"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000113",
+                    "question": [
+                      "What were the daily observed star-event totals by UTC date?"
+                    ],
+                    "sql": [
+                      "SELECT day_utc, sum(star_events) AS star_events FROM ${var.catalog}.${bundle.target}.fact_repo_activity_daily GROUP BY day_utc ORDER BY day_utc"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000114",
+                    "question": [
+                      "What is the latest pipeline health, including publication lag, missing hours, pending hours, and failed hours?"
+                    ],
+                    "sql": [
+                      "SELECT latest_published_hour_utc, publication_lag_hours, missing_hours, pending_hours, failed_hours FROM ${var.catalog}.${bundle.target}.mart_pipeline_health"
+                    ]
+                  },
+                  {
+                    "id": "00000000000000000000000000000115",
+                    "question": [
+                      "How many quarantined events were present in validated published hours?"
+                    ],
+                    "sql": [
+                      "SELECT sum(CASE WHEN validated THEN quarantine_rows ELSE 0 END) AS quarantined_events FROM ${var.catalog}.${bundle.target}.mart_data_coverage"
                     ]
                   }
                 ]

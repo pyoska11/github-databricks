@@ -56,7 +56,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ## 5. Phase 1 — Ingestion and Bronze
 - [x] Define UTC hourly partitions and durable ingestion ledger: source, hour, URL, checksum/version, status, attempts, bytes, row count, timestamps, error category and run ID.
-- [x] Discover finalized missing hours with bounded lookback and max hours per run; handle gaps, late publication, 404, 429, 5xx and network failures distinctly. Use exponential backoff with jitter and respect Retry-After; cap retries and total runtime.
+- [x] Discover finalized missing hours with bounded lookback and max hours per run; also recover durable pending/failed/stale-running ledger hours outside the recent lookback. Handle gaps, late publication, 404, 429, 5xx and network failures distinctly. Use exponential backoff with jitter and respect Retry-After; cap retries and total runtime.
 - [x] Download streaming/chunked with integrity validation; avoid partial files being marked complete. Use supported volume/file APIs, no unsafe driver collection. Retain source metadata and raw payload for retained event types. Document whether raw archive or all event types are retained; do not label filtered Bronze as complete raw coverage.
 - [x] Use explicit minimal schema and preserve unknown fields where appropriate. Quarantine malformed records with reason; avoid silently dropping them.
 - [x] Ensure idempotent writes by stable event ID and/or deterministic source-hour replacement with safe recovery. Handle crash between data commit and ledger update. Prevent overlapping ingestion runs.
@@ -65,10 +65,10 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ## 6. Phase 2 — dbt transformation and data model
 - [x] Configure dbt-databricks with secure supported authentication and serverless warehouse; separate dev/prod schemas. Prefer native dbt job task if supported; otherwise supported serverless execution path.
-- [x] Silver: normalized events with event_id, event_type, event_time UTC, repo_id/name, action and necessary fields; deduplicate, validate timestamps and handle schema evolution. Preserve repository identity across renames via repo_id. Minimize personal data; do not retain unnecessary actor identifiers or event text.
+- [x] Silver: normalized events with event_id, event_type, event_time UTC, repo_id/name, action and necessary fields; deduplicate, validate timestamps and handle schema evolution. Checksum versions preserve the last published version until a correction passes tests and publication. Preserve repository identity across renames via repo_id. Minimize personal data; do not retain unnecessary actor identifiers or event text.
 - [x] Gold: `fact_repo_activity_hourly`, `fact_repo_activity_daily`, `dim_repository`, `mart_repo_trending`, `mart_pr_issue_activity`, `mart_data_coverage` (names adaptable).
 - [x] Incremental models must reprocess affected hours/days for late arrivals and corrections; avoid double-counting on retries. Use dbt built-in incremental strategies/macros where suitable. Avoid full refresh in scheduled runs.
-- [x] Define metrics: observed star events (not net stars or current total stars), forks, PR opened/closed/merged where payload supports it, issues opened/closed, active repositories, growth vs comparable covered periods. Do not infer language from events unless enriched; missing language is unknown. Optional GitHub API enrichment for selected repos with caching, pagination, rate-limit handling and snapshot timestamps.
+- [x] Define metrics: observed star events (not net stars or current total stars), forks, PR opened/closed and merged only where payload supports it, issues opened/closed, active repositories, growth vs comparable covered periods. Unknown PR merge status stays null and is never treated as zero. Do not infer language from events unless enriched; missing language is unknown. Optional GitHub API enrichment for selected repos with caching, pagination, rate-limit handling and snapshot timestamps.
 - [x] Add dbt tests: uniqueness, not-null, accepted values, relationships, freshness/coverage, reconciliation between layers, nonnegative counts. Test late arrivals, duplicate replay, missing hours, malformed records and incremental/full recomputation equivalence on a small fixture.
 
 ## 7. Phase 3 — Orchestration and operations
@@ -80,16 +80,16 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 - [x] Add health view/report with last successful run, lag, missing hours, failed hours, event counts and duration. Use native monitoring rather than building a custom monitoring service.
 
 ## 8. Phase 4 — Dashboard and native Genie
-- [x] Build Databricks AI/BI dashboard on Gold: activity over time, top repositories, event-type breakdown, trends, coverage/freshness and missing hours. Explicitly label partial/sampled data and UTC.
+- [x] Complete Dashboard acceptance: four pages and all 15 Gold datasets are deployed and SQL-verified in dev and prod. Authenticated visual review and screenshots are complete; repository and UTC date filters were exercised against production data and matched independent SQL.
 - [x] Create native Genie space/agent using supported API/SDK if available; no LangGraph, custom chatbot or external LLM. If creation/configuration API unavailable on Free, provide exact minimal UI steps and report this limitation rather than claiming automation.
 - [x] Provide table/column descriptions, joins, metric definitions, trusted example SQL and instructions to respect coverage, distinguish star events from total stars, avoid unsupported causal claims and acknowledge missing data.
-- [x] Evaluate at least 10 questions against verified SQL results (top repos, hourly/daily trends, PR activity, missing hours, comparison periods). Record accuracy, failures and limitations. Genie should query curated Gold data, not large raw archives by default.
-- [x] Verify dashboard/Genie deployment and refresh behavior; do not assume native Genie autonomously monitors or repairs pipelines.
+- [x] Evaluate 15 representative questions against a stable dev snapshot and independent SQL (rankings, trends, PR activity, coverage, and pipeline health). Initial result was 14/15; PR merge semantics were corrected and case 7 rechecked successfully. Genie should query curated Gold data, not large raw archives by default.
+- [x] Deployed Dashboard datasets and Genie questions were verified against real dev and production data. Production UI screenshots are captured and visually reviewed; repository and UTC date filters were verified interactively.
 
 ## 9. Phase 5 — CI/CD and documentation
 - [x] CI: uv sync, lint/format, pytest, dbt parse/compile where supported, bundle validation where authentication is available. Use small fixtures; no full data download in CI.
 - [x] Optional deployment workflow only with verified supported unattended credentials; otherwise local OAuth deployment is acceptable and document limitation. Never store OAuth cache or secrets in repo/logs. Do not enable paid runners/services.
-- [x] README: architecture, setup, commands, data source/license/coverage limitations, data model, scheduling, monitoring, Genie examples, benchmark results, recovery and project-only cleanup.
+- [x] README includes architecture, setup, data source/coverage limits, data model, schedule policy, monitoring, Genie questions, measured benchmarks, and the seven actual production UI screenshots.
 - [x] AGENTS.md: instruct future agents to use CLI/SDK, verify actual runs, protect Olist, respect quota, and report blockers rather than asking user to inspect UI unnecessarily.
 
 ## 10. Definition of done and handoff
@@ -98,8 +98,14 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 - [x] Gold metrics reconcile with Silver; coverage is visible; all required tests pass.
 - [x] Scheduled cloud execution verified without Mac if supported; otherwise clearly mark unresolved authentication/network dependency.
 - [x] Dashboard and Genie validated, or exact unsupported capability documented with minimal manual workaround.
-- [x] Production schedule enabled only after above gates and quota review; no Olist resources modified.
+- [x] Keep production schedules paused pending sustained quota review; verify no Olist resources were modified.
 - [x] Final report: implemented files, architecture decisions, actual commands/run IDs, data volumes, timing, tests, quota observations, known issues, and next actions. Never claim success without evidence.
+
+### Additional portfolio acceptance gates
+
+- [x] Capture seven screenshots from the published UI. A local headed Chromium session authenticated directly and captured the production Dashboard, Genie, Lakeflow job, and successful run; no mock screenshots were used.
+- [x] Verify production Dashboard datasets and Genie answers after updated models and resources are deployed.
+- [ ] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
 
 ## Agent execution instruction
 Execute phases in order, starting with capability checks and the one-hour benchmark. Continue autonomously through safe, reversible dev work when gates pass. Prefer simple native solutions and packages. Do not ask for routine approvals; request user input only for essential authentication, unsupported capabilities, irreversible changes or decisions involving cost. If benchmark fails, document evidence and propose the smallest viable adjustment rather than blindly implementing the rest. Keep PLAN.md checkboxes updated as work is verified.

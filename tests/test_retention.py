@@ -11,7 +11,7 @@ HOUR = "2026-12-01-04"
 CHECKSUM = "a" * 64
 
 
-def run_notebook(tmp_path, mode):
+def run_notebook(tmp_path, mode, archive_already_deleted=False):
     base = tmp_path / "Volumes"
     volume = base / "github_activity" / "dev" / "archives"
     volume.mkdir(parents=True, exist_ok=True)
@@ -20,6 +20,8 @@ def run_notebook(tmp_path, mode):
     unrelated = volume / "2026-12-01-05-note.json.gz"
     for path in (archive, obsolete, unrelated):
         path.touch()
+    if archive_already_deleted:
+        archive.unlink()
 
     spark = Mock()
     spark.sql.return_value.collect.return_value = [
@@ -53,3 +55,14 @@ def test_retention_stays_within_verified_source_hour(tmp_path, mode):
         assert "DELETE FROM github_activity.dev.bronze" in statements[1].args[0]
         assert "UPDATE github_activity.dev.ingestion_ledger" in statements[2].args[0]
         assert result["retired_hours"] == [HOUR]
+
+
+def test_retention_apply_resumes_after_archive_deletion_interruption(tmp_path):
+    result, spark, archive, obsolete, unrelated = run_notebook(
+        tmp_path, "apply", archive_already_deleted=True
+    )
+    assert not archive.exists()
+    assert not obsolete.exists()
+    assert unrelated.exists()
+    assert result["retired_hours"] == [HOUR]
+    assert "DELETE FROM github_activity.dev.bronze" in spark.sql.call_args_list[1].args[0]
