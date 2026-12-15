@@ -105,7 +105,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 - [x] Capture seven screenshots from the published UI. A local headed Chromium session authenticated directly and captured the production Dashboard, Genie, Lakeflow job, and successful run; no mock screenshots were used.
 - [x] Verify production Dashboard datasets and Genie answers after updated models and resources are deployed.
-- [ ] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
+- [x] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
 
 ## Agent execution instruction
 Execute phases in order, starting with capability checks and the one-hour benchmark. Continue autonomously through safe, reversible dev work when gates pass. Prefer simple native solutions and packages. Do not ask for routine approvals; request user input only for essential authentication, unsupported capabilities, irreversible changes or decisions involving cost. If benchmark fails, document evidence and propose the smallest viable adjustment rather than blindly implementing the rest. Keep PLAN.md checkboxes updated as work is verified.
