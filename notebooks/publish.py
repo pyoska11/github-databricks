@@ -13,7 +13,19 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 spark.sql(f"""
     UPDATE {catalog}.{schema}.ingestion_ledger
     SET published_checksum = checksum, published_at = current_timestamp()
-    WHERE status = 'complete' AND NOT (checksum <=> published_checksum)
+    WHERE source = 'opendigger' AND status = 'complete'
+      AND checksum IS NOT NULL AND NOT (checksum <=> published_checksum)
 """)
-health = spark.table(f"{catalog}.{schema}.mart_pipeline_health").first()
-dbutils.notebook.exit(json.dumps(health.asDict(), default=str))
+pending = (
+    spark.sql(f"""
+    SELECT count(*) AS pending
+    FROM {catalog}.{schema}.ingestion_ledger
+    WHERE source = 'opendigger' AND status = 'complete'
+      AND checksum IS NOT NULL AND NOT (checksum <=> published_checksum)
+""")
+    .first()
+    .pending
+)
+if pending:
+    raise ValueError(f"{pending} completed archive corrections remain unpublished")
+dbutils.notebook.exit(json.dumps({"pending_corrections": pending}))

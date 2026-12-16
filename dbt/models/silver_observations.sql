@@ -1,8 +1,8 @@
-{% set changed_hours = pending_hours_predicate() %}
 {{ config(
     materialized='incremental',
     full_refresh=false,
-    incremental_strategy='archive_replace',
+    incremental_strategy='merge',
+    unique_key=['source_hour', 'checksum', 'event_id'],
     on_schema_change='sync_all_columns'
 ) }}
 
@@ -24,7 +24,13 @@ inner join {{ source('github', 'ingestion_ledger') }} as ledger
 where ledger.status = 'complete'
   and bronze.quarantine_reason is null
 {% if is_incremental() %}
-  and bronze.{{ changed_hours if changed_hours != 'false' else 'source_hour IS NULL' }}
+  and bronze.source_hour in (
+      select source_hour
+      from {{ source('github', 'ingestion_ledger') }}
+      where source = 'opendigger'
+        and status = 'complete'
+        and not (checksum <=> published_checksum)
+  )
 {% endif %}
 qualify row_number() over (
     partition by bronze.source_hour, bronze.event_id

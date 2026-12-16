@@ -26,6 +26,8 @@ resources:
           default: ""
         - name: retention_mode
           default: preview
+        - name: validation_fixture
+          default: ""
       tasks:
         - task_key: ingest
           environment_key: ingestion
@@ -41,9 +43,23 @@ resources:
               lookback_hours: ${var.lookback_hours}
               max_hours: ${var.max_hours}
               run_id: "{{job.run_id}}"
-        - task_key: transform
+        - task_key: bronze_validation
           depends_on:
             - task_key: ingest
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 180
+          notebook_task:
+            notebook_path: ../notebooks/validate_bronze.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${bundle.target}
+              run_id: "{{job.run_id}}"
+              validation_fixture: "{{job.parameters.validation_fixture}}"
+        # Generated run_*, test_*, and unit_* tasks are derived from dbt/target/manifest.json.
+        # Regenerate with `uv run --no-sync python scripts/generate_job_tasks.py` after dbt changes.
+        # BEGIN GENERATED DBT TASKS
+        - task_key: run_mart_data_coverage
           disable_auto_optimization: true
           max_retries: 0
           timeout_seconds: 360
@@ -55,14 +71,361 @@ resources:
             catalog: ${var.catalog}
             schema: ${bundle.target}
             commands:
-              - dbt run --vars '{"coverage_start":"${var.start_hour}"}'
-              - dbt test --vars '{"coverage_start":"${var.start_hour}"}'
-        - task_key: publish
+            - dbt run --select mart_data_coverage --vars '{"coverage_start":"${var.start_hour}"}'
           depends_on:
-            - task_key: transform
+          - task_key: bronze_validation
+        - task_key: test_mart_data_coverage
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 180
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select mart_data_coverage --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_mart_data_coverage
+        - task_key: unit_silver_observations
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 240
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select test_type:unit,test_name:correction_reprocesses_only_changed_hour --vars '{"coverage_start":"${var.start_hour}"}'
+        - task_key: run_silver_observations
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select silver_observations --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: bronze_validation
+          - task_key: unit_silver_observations
+        - task_key: test_silver_observations
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select silver_observations path:tests/coverage_reconciles.sql path:tests/incremental_matches_bronze.sql path:tests/unique_silver_observations.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_silver_observations
+        - task_key: run_mart_pipeline_health
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select mart_pipeline_health --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_mart_data_coverage
+        - task_key: test_mart_pipeline_health
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select mart_pipeline_health path:tests/pipeline_health_valid.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_mart_pipeline_health
+        - task_key: unit_silver_events
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 240
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select test_type:unit,test_name:canonical_duplicates_keep_earliest_archive test_type:unit,test_name:unpublished_correction_keeps_last_published_events --vars '{"coverage_start":"${var.start_hour}"}'
+        - task_key: run_silver_events
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select silver_events --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: bronze_validation
+          - task_key: test_silver_observations
+          - task_key: unit_silver_events
+        - task_key: test_silver_events
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select silver_events --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_silver_events
+        - task_key: run_dim_repository
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select dim_repository --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_silver_events
+        - task_key: test_dim_repository
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select dim_repository --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_dim_repository
+        - task_key: unit_fact_repo_activity_hourly
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 240
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select test_type:unit,test_name:counting_actions_distinguishes_pr_merges --vars '{"coverage_start":"${var.start_hour}"}'
+        - task_key: run_fact_repo_activity_hourly
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select fact_repo_activity_hourly --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_silver_events
+          - task_key: unit_fact_repo_activity_hourly
+        - task_key: test_fact_repo_activity_hourly
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select fact_repo_activity_hourly path:tests/hourly_repository_relationships.sql path:tests/nonnegative_metrics.sql path:tests/reconcile_hourly.sql path:tests/unique_hourly_repo_hour.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_fact_repo_activity_hourly
+          - task_key: test_dim_repository
+          - task_key: test_silver_events
+        - task_key: run_mart_event_type_hourly
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select mart_event_type_hourly --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_silver_events
+        - task_key: test_mart_event_type_hourly
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select mart_event_type_hourly path:tests/unique_event_type_hour.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_mart_event_type_hourly
+        - task_key: run_fact_repo_activity_daily
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select fact_repo_activity_daily --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_fact_repo_activity_hourly
+        - task_key: test_fact_repo_activity_daily
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select fact_repo_activity_daily path:tests/reconcile_daily.sql path:tests/unique_daily_repo_day.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_fact_repo_activity_daily
+          - task_key: test_fact_repo_activity_hourly
+        - task_key: run_mart_repo_trending
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select mart_repo_trending --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_dim_repository
+          - task_key: test_fact_repo_activity_hourly
+          - task_key: test_mart_data_coverage
+        - task_key: test_mart_repo_trending
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select mart_repo_trending --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_mart_repo_trending
+        - task_key: run_mart_pr_issue_activity
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt run --select mart_pr_issue_activity --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: test_dim_repository
+          - task_key: test_fact_repo_activity_daily
+        - task_key: test_mart_pr_issue_activity
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
+          environment_key: dbt
+          dbt_task:
+            source: WORKSPACE
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${bundle.target}
+            commands:
+            - dbt test --select mart_pr_issue_activity path:tests/unique_pr_issue_repo_day.sql --exclude test_type:unit --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}"}'
+          depends_on:
+          - task_key: run_mart_pr_issue_activity
+        # END GENERATED DBT TASKS
+        - task_key: publish
+          depends_on:
+            # BEGIN GENERATED PUBLISH DEPENDENCIES
+            - task_key: test_dim_repository
+            - task_key: test_fact_repo_activity_daily
+            - task_key: test_fact_repo_activity_hourly
+            - task_key: test_mart_data_coverage
+            - task_key: test_mart_event_type_hourly
+            - task_key: test_mart_pipeline_health
+            - task_key: test_mart_pr_issue_activity
+            - task_key: test_mart_repo_trending
+            - task_key: test_silver_events
+            - task_key: test_silver_observations
+            # END GENERATED PUBLISH DEPENDENCIES
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 360
           notebook_task:
             notebook_path: ../notebooks/publish.py
             base_parameters:
