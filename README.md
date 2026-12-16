@@ -37,6 +37,58 @@ flowchart LR
 
 The archive manifest, compressed byte count, SHA-256, gzip integrity, and event count are checked before Bronze publication. The ledger and archive hour make replays idempotent. The scheduler is bounded to one archive per run; stale pending or failed hours are selected from the ledger before recent gaps. Each run processes at most one archive. `max_hours`, lookback, and the UTC Quartz schedule are bundle variables, but the benchmark-approved cap remains one.
 
+## Lakeflow model DAG
+
+The dev job exposes one native `run_<model>` and `test_<model>` task for each of the ten dbt models. `scripts/generate_job_tasks.py` reads dbt's parsed manifest and renders model dependencies, singular test assignment, and publication barriers into `resources/job.yml`. CI checks that the committed graph matches the manifest. Three model-level unit-test tasks run before materialization; models without unit tests do not get empty tasks. Model tests use cautious indirect selection, while cross-model singular tests are assigned once and wait for all referenced model validations.
+
+```mermaid
+flowchart TD
+    Ingest[Ingest at most one archive] --> Bronze[Validate Bronze counts]
+    Bronze --> UObs[Unit test: silver observations]
+    UObs --> RObs[run_silver_observations]
+    Bronze --> RObs
+    RObs --> TObs[test_silver_observations]
+    TObs --> REvents[run_silver_events]
+    UEvents[Unit tests: silver events] --> REvents
+    Bronze --> REvents
+    REvents --> TEvents[test_silver_events]
+    TEvents --> RDim[run_dim_repository]
+    RDim --> TDim[test_dim_repository]
+    TEvents --> UHourly[Unit test: hourly fact]
+    UHourly --> RHourly[run_fact_repo_activity_hourly]
+    TEvents --> RHourly
+    RHourly --> THourly[test_fact_repo_activity_hourly]
+    TDim --> THourly
+    Bronze --> RCoverage[run_mart_data_coverage]
+    RCoverage --> TCoverage[test_mart_data_coverage]
+    TCoverage --> RHealth[run_mart_pipeline_health]
+    RHealth --> THealth[test_mart_pipeline_health]
+    TCoverage --> RTrending[run_mart_repo_trending]
+    THourly --> RTrending
+    TDim --> RTrending
+    RTrending --> TTrending[test_mart_repo_trending]
+    THourly --> RDaily[run_fact_repo_activity_daily]
+    RDaily --> TDaily[test_fact_repo_activity_daily]
+    TDaily --> RPrIssue[run_mart_pr_issue_activity]
+    TDim --> RPrIssue
+    RPrIssue --> TPrIssue[test_mart_pr_issue_activity]
+    TEvents --> REventType[run_mart_event_type_hourly]
+    REventType --> TEventType[test_mart_event_type_hourly]
+    TObs --> Publish[Publish validated checksums]
+    TEvents --> Publish
+    TDim --> Publish
+    THourly --> Publish
+    TDaily --> Publish
+    TCoverage --> Publish
+    THealth --> Publish
+    TTrending --> Publish
+    TPrIssue --> Publish
+    TEventType --> Publish
+    Publish --> Retain[Preview retention]
+```
+
+Publication waits for all ten model test tasks. A failed correction remains unpublished because Silver events and downstream Gold read the last published checksum. Native Lakeflow repair reuses successful ingestion and unit tasks, then reruns the failed task and its dependents. The job has `max_concurrent_runs=1`; independent branches are scheduled in parallel within the workspace's Free Edition task cap.
+
 The inspected OpenDigger payload omitted `payload.pull_request.merged` for all 6,869 closed PR events in the production sample. The project reports merge status as unknown and returns a null merged total when any relevant status is missing. It does not treat missing payload data as zero.
 
 ## Dashboard and Genie
@@ -79,15 +131,19 @@ The example ranks repositories by observed star events in published archive hour
 
 ### Lakeflow orchestration
 
-![Production Lakeflow job and recent task history](docs/screenshots/lakeflow-job.png)
+The production job remains unchanged while the model-level graph is validated in dev. [Open the dev Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783) or its [successful repaired run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783/run/1072963352905360). The existing production screenshot below shows the previous four-stage production job; the dev DAG screenshot is pending authenticated UI capture.
 
-![Successful production ingestion, transform, publish, and retention tasks](docs/screenshots/successful-pipeline-run.png)
+![Production Lakeflow job before the dev model-level DAG rollout](docs/screenshots/lakeflow-job.png)
+
+![Previous successful production ingestion, transform, publish, and retention tasks](docs/screenshots/successful-pipeline-run.png)
 
 ## Measured results and limitations
 
-The Phase 0 Free Edition benchmark processed two finalized hours with 1,042,826,945 compressed bytes total. A representative full run took 98.979 seconds; replay preserved counts and fingerprints across Bronze, Silver, and Gold. The latest dev ingest accepted 550,596,491 compressed bytes and 772,407 source events in 85 seconds. Its full first attempt stopped at a dbt ambiguous-column error; a checkpointed transform-only resume passed 15 data tests and 4 SQL unit tests without another download.
+The Phase 0 Free Edition benchmark processed two finalized hours with 1,042,826,945 compressed bytes total. A representative full run took 98.979 seconds; replay preserved counts and fingerprints across Bronze, Silver, and Gold. The model-level dev run accepted one 585,611,346-byte archive with 750,787 source events, retained 227,495 Bronze rows, and quarantined ten. The final repaired run passed 32 data tests and four unit tests, published the checksum, and completed retention preview. See [`reports/implementation.md`](reports/implementation.md) for run IDs and task timings.
 
-The last verified dev snapshot has four published hours and three finalized missing hours (57.14%). The refreshed production Dashboard snapshot shown above has one published hour and seven missing hours (12.5%), with five hours of publication lag. These are sampled observations, not complete hourly coverage. Benchmark and implementation evidence is in [`reports/benchmark.md`](reports/benchmark.md) and [`reports/implementation.md`](reports/implementation.md).
+Splitting dbt into 20 run/test tasks plus three unit-test tasks increased measured task time compared with the monolithic transform. For the same curated models, per-model tasks totaled 668 seconds of run/test execution and 22 seconds of setup, while the previous monolithic dbt task used 58 seconds of execution and two seconds of setup. The model task graph spanned 9 minutes 37 seconds from the first unit task through the last model test, with independent branches running concurrently. This measurement supports retaining the one-archive-per-day pilot; higher cadence is not recommended.
+
+After the model-level repaired run, dev reports five published hours and 25 finalized missing hours (16.67%), with 13 hours of publication lag. The production Dashboard screenshot is from its 2026-12-15 capture: one published hour and seven missing hours (12.5%), with five hours of publication lag. These are sampled observations, not complete hourly coverage. Benchmark and implementation evidence is in [`reports/benchmark.md`](reports/benchmark.md) and [`reports/implementation.md`](reports/implementation.md).
 
 Free Edition quota headroom is not established by a few runs. Both production and dev schedules are paused pending longer observation and acceptance review. The recommended sustainable cadence remains one archive per day; do not progress to 4, 6, 12, or 24 daily archives without measured headroom. Seven-day archive/Bronze cleanup remains preview-only until live retention-age and historical-metric checks are possible.
 

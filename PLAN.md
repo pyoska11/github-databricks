@@ -72,7 +72,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 - [x] Add dbt tests: uniqueness, not-null, accepted values, relationships, freshness/coverage, reconciliation between layers, nonnegative counts. Test late arrivals, duplicate replay, missing hours, malformed records and incremental/full recomputation equivalence on a small fixture.
 
 ## 7. Phase 3 — Orchestration and operations
-- [x] Create one project-scoped Lakeflow Job with dependency chain: ingestion → dbt build/tests → coverage/health publication. Use native retry, timeout, max concurrent runs=1 and notifications where supported. Schedule initially paused.
+- [x] Create one project-scoped Lakeflow Job with dependency chain: ingestion → Bronze validation → manifest-derived native per-model dbt run/test tasks → checksum publication → retention. Each downstream run waits for upstream validation; max concurrent runs=1. Schedule paused.
 - [x] Configure bounded batch size and schedule based on benchmark; target every 6 hours only if sustainable. Track missing hours and lag rather than silently skipping. Do not start SQL warehouse manually for prolonged idle periods.
 - [x] Agent uses `databricks bundle validate -t dev`, `bundle deploy -t dev`, `bundle run -t dev <job-key>` and supported jobs get-run/get-run-output commands or SDK. Poll with backoff; inspect task-level errors and terminal result. Distinguish deployment success from actual data execution success.
 - [x] On transient failure retry at most twice; on code failure diagnose, patch, test and redeploy at most three attempts per issue. Stop on auth, quota, unsupported feature, destructive action or persistent upstream failure; report exact blocker. Never retry quota errors in a tight loop.
@@ -109,3 +109,13 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ## Agent execution instruction
 Execute phases in order, starting with capability checks and the one-hour benchmark. Continue autonomously through safe, reversible dev work when gates pass. Prefer simple native solutions and packages. Do not ask for routine approvals; request user input only for essential authentication, unsupported capabilities, irreversible changes or decisions involving cost. If benchmark fails, document evidence and propose the smallest viable adjustment rather than blindly implementing the rest. Keep PLAN.md checkboxes updated as work is verified.
+
+## PR #1 follow-up — model-level Lakeflow DAG (2026-12-16)
+
+- [x] Replace the dev monolithic transform with manifest-generated `run_<model>` and `test_<model>` tasks for all ten dbt models, plus non-empty pre-materialization tasks for the three models with unit tests. Validate cautious indirect selection, unique assignment of all 32 data tests, and all four unit test selectors.
+- [x] Add separate Bronze validation, explicit all-model publication barrier, and downstream retention. Preserve one-archive batch cap, one concurrent job run, checksum publication, incremental transformations, and existing ingestion ledger.
+- [x] Deploy dev first; verify the controlled validation failure blocks model tasks and publication. Native repairs `432220967172249` and `521325142453945` reused the successful ingestion and unit tests; all ten model runs, ten model tests, 32 data tests, and four unit tests passed; publish and retention preview then succeeded. See [reports/implementation.md](reports/implementation.md) for per-task evidence.
+- [x] Compare actual task timings with the prior monolithic dbt task. The split increases cumulative task and setup time; retain the one-archive-per-day pilot and do not scale cadence.
+- [x] Validate both bundle targets. Keep production deployment and schedules unchanged pending UI capture and sustained quota review; verify the Olist catalog and job remain present.
+- [ ] Capture updated screenshots of the dev model DAG, successful repaired run, and repair history; current Playwright browser redirected to Databricks login. The existing Dashboard and Genie definitions and production screenshots remain unchanged.
+- [ ] Push follow-up changes, confirm GitHub Actions, and update PR #1 with execution IDs, benchmark, screenshots, and the authentication blocker.
