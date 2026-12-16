@@ -117,5 +117,6 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Deploy dev first; verify the controlled validation failure blocks model tasks and publication. Native repairs `432220967172249` and `521325142453945` reused the successful ingestion and unit tests; all ten model runs, ten model tests, 32 data tests, and four unit tests passed; publish and retention preview then succeeded. See [reports/implementation.md](reports/implementation.md) for per-task evidence.
 - [x] Compare actual task timings with the prior monolithic dbt task. The split increases cumulative task and setup time; retain the one-archive-per-day pilot and do not scale cadence.
 - [x] Validate both bundle targets. Keep production deployment and schedules unchanged pending UI capture and sustained quota review; verify the Olist catalog and job remain present.
+- [x] Push the implementation and documentation updates to PR #1. Follow-up commit `21c91b0`; GitHub Actions push run `49797395028` and PR run `49797408276` passed.
 - [ ] Capture updated screenshots of the dev model DAG, successful repaired run, and repair history; current Playwright browser redirected to Databricks login. The existing Dashboard and Genie definitions and production screenshots remain unchanged.
-- [ ] Push follow-up changes, confirm GitHub Actions, and update PR #1 with execution IDs, benchmark, screenshots, and the authentication blocker.
+- [ ] Refresh the PR description with the new execution IDs, benchmark, screenshot links, and the browser authentication blocker.
