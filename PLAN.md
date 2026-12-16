@@ -119,4 +119,4 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Validate both bundle targets. Keep production deployment and schedules unchanged pending UI capture and sustained quota review; verify the Olist catalog and job remain present.
 - [x] Push the implementation and documentation updates to PR #1. Follow-up commit `21c91b0`; GitHub Actions push run `49797395028` and PR run `49797408276` passed.
 - [x] Capture and visually review the dev model DAG, successful repaired run, and repair history in the authenticated Edge UI. Images are embedded in the README and exclude identity and workspace paths.
-- [ ] Refresh the PR description with the new screenshot links and cloud evidence; PR #1 remains open and unmerged.
+- [x] Refresh the PR description and review comment with screenshot links, cloud evidence, benchmark, passing CI, and remaining quota limitations. PR #1 remains open and unmerged.
