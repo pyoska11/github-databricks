@@ -131,11 +131,13 @@ The example ranks repositories by observed star events in published archive hour
 
 ### Lakeflow orchestration
 
-The production job remains unchanged while the model-level graph is validated in dev. [Open the dev Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783) or its [successful repaired run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783/run/1072963352905360). The existing production screenshot below shows the previous four-stage production job; the dev DAG screenshot is pending authenticated UI capture.
+The production job remains unchanged while the model-level graph is validated in dev. [Open the dev Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783) or its [successful repaired run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783/run/1072963352905360).
 
-![Production Lakeflow job before the dev model-level DAG rollout](docs/screenshots/lakeflow-job.png)
+![Dev Lakeflow job with manifest-derived model run and test dependencies](docs/screenshots/lakeflow-job.png)
 
-![Previous successful production ingestion, transform, publish, and retention tasks](docs/screenshots/successful-pipeline-run.png)
+![Successful dev Lakeflow run showing ingestion, 10 model runs, 10 model tests, 3 unit-test tasks, publication, and retention](docs/screenshots/successful-pipeline-run.png)
+
+![Dev Lakeflow repair timeline showing validation failure and successful repair attempts](docs/screenshots/lakeflow-repair-run.png)
 
 ## Measured results and limitations
 

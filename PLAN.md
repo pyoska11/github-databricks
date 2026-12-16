@@ -89,7 +89,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 ## 9. Phase 5 — CI/CD and documentation
 - [x] CI: uv sync, lint/format, pytest, dbt parse/compile where supported, bundle validation where authentication is available. Use small fixtures; no full data download in CI.
 - [x] Optional deployment workflow only with verified supported unattended credentials; otherwise local OAuth deployment is acceptable and document limitation. Never store OAuth cache or secrets in repo/logs. Do not enable paid runners/services.
-- [x] README includes architecture, setup, data source/coverage limits, data model, schedule policy, monitoring, Genie questions, measured benchmarks, and the seven actual production UI screenshots.
+- [x] README includes architecture, setup, data source/coverage limits, data model, schedule policy, monitoring, Genie questions, measured benchmarks, actual production analytics screenshots, and dev Lakeflow run evidence.
 - [x] AGENTS.md: instruct future agents to use CLI/SDK, verify actual runs, protect Olist, respect quota, and report blockers rather than asking user to inspect UI unnecessarily.
 
 ## 10. Definition of done and handoff
@@ -103,7 +103,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ### Additional portfolio acceptance gates
 
-- [x] Capture seven screenshots from the published UI. A local headed Chromium session authenticated directly and captured the production Dashboard, Genie, Lakeflow job, and successful run; no mock screenshots were used.
+- [x] Capture the required seven screenshots from the published UI. Production Dashboard and Genie plus dev Lakeflow DAG, successful run, and repair timeline are real captures; no mock screenshots were used.
 - [x] Verify production Dashboard datasets and Genie answers after updated models and resources are deployed.
 - [x] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
 
@@ -118,5 +118,5 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Compare actual task timings with the prior monolithic dbt task. The split increases cumulative task and setup time; retain the one-archive-per-day pilot and do not scale cadence.
 - [x] Validate both bundle targets. Keep production deployment and schedules unchanged pending UI capture and sustained quota review; verify the Olist catalog and job remain present.
 - [x] Push the implementation and documentation updates to PR #1. Follow-up commit `21c91b0`; GitHub Actions push run `49797395028` and PR run `49797408276` passed.
-- [ ] Capture updated screenshots of the dev model DAG, successful repaired run, and repair history; current Playwright browser redirected to Databricks login. The existing Dashboard and Genie definitions and production screenshots remain unchanged.
-- [x] Refresh the PR description with the new execution IDs, benchmark, existing screenshot links, and the browser authentication blocker. Updated PR #1 remains open and unmerged.
+- [x] Capture and visually review the dev model DAG, successful repaired run, and repair history in the authenticated Edge UI. Images are embedded in the README and exclude identity and workspace paths.
+- [ ] Refresh the PR description with the new screenshot links and cloud evidence; PR #1 remains open and unmerged.
