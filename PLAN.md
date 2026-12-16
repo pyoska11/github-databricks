@@ -119,4 +119,4 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Validate both bundle targets. Keep production deployment and schedules unchanged pending UI capture and sustained quota review; verify the Olist catalog and job remain present.
 - [x] Push the implementation and documentation updates to PR #1. Follow-up commit `21c91b0`; GitHub Actions push run `49797395028` and PR run `49797408276` passed.
 - [ ] Capture updated screenshots of the dev model DAG, successful repaired run, and repair history; current Playwright browser redirected to Databricks login. The existing Dashboard and Genie definitions and production screenshots remain unchanged.
-- [ ] Refresh the PR description with the new execution IDs, benchmark, screenshot links, and the browser authentication blocker.
+- [x] Refresh the PR description with the new execution IDs, benchmark, existing screenshot links, and the browser authentication blocker. Updated PR #1 remains open and unmerged.
