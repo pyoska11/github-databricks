@@ -176,3 +176,7 @@ The dev suite uses the four-hour stable snapshot. Its initial run matched 14/15;
 
 - The seven required PNGs were refreshed for the changed Lakeflow UI: `docs/screenshots/lakeflow-job.png` now shows the compact 16-task dev graph on the Tasks tab, and `docs/screenshots/successful-pipeline-run.png` shows all 16 tasks succeeded in scheduled run `66629452852813` with the Resource column hidden. Both were captured through the authenticated Orca embedded browser on 2026-12-22; the job details sidebar is omitted and workspace account identity details are excluded. The stale 27-task `lakeflow-repair-run.png` was removed. The four production Dashboard images and Genie example remain genuine 2026-12-15 production captures and are unchanged.
 - `README.md` and `docs/screenshots/README.md` now describe the compact 16-task DAG, schedule priority and recovery, quota evidence, cadence decision, current seven-hour dev coverage, and screenshot provenance.
+
+### Delivery
+
+- Implementation commit `00a7a6a` was pushed on `feat/pipeline-hardening-coverage`. GitHub Actions passed both the push run `51026709217` and PR run `51026720498`, including locked dependency sync, Ruff lint/format, 24 pytest cases, dbt parse, generated-graph check, and bundle validation. PR [#1](https://github.com/pyoska11/github-databricks/pull/1) remains open and unmerged.
