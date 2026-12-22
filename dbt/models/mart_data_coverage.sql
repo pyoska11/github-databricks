@@ -1,7 +1,9 @@
 with bounds as (
     select
         to_timestamp('{{ var("coverage_start", "2026-12-15-07") }}', 'yyyy-MM-dd-HH') as first_hour,
-        date_trunc('hour', current_timestamp() - interval 20 minutes) as last_hour
+        date_trunc(
+            'hour', current_timestamp() - interval {{ var('archive_publication_lag_minutes', 50) }} minutes
+        ) - interval 1 hour as last_hour
 ),
 expected as (
     select explode(sequence(first_hour, last_hour, interval 1 hour)) as hour_utc

@@ -1,6 +1,6 @@
 # Databricks UI screenshots
 
-These PNGs are real captures from the published Databricks Dashboard, Genie space, and Lakeflow UI. The four Dashboard pages and Genie example were captured from production on 2026-12-15. The Lakeflow job and run screenshots were captured from the authenticated dev UI on 2026-12-16. They exclude account identity details and workspace resource paths.
+These PNGs are real captures from the published Databricks Dashboard, Genie space, and Lakeflow UI. The four Dashboard pages and Genie example were captured from production on 2026-12-15. The Lakeflow job and run screenshots were recaptured from the authenticated dev UI on 2026-12-22 through Orca's embedded browser. They exclude account identity details and workspace resource paths.
 
 - `dashboard-overview.png`
 - `dashboard-repositories.png`
@@ -9,8 +9,7 @@ These PNGs are real captures from the published Databricks Dashboard, Genie spac
 - `genie-example.png`
 - `lakeflow-job.png`
 - `successful-pipeline-run.png`
-- `lakeflow-repair-run.png`
 
-Dashboard coverage at capture: one published archive hour out of eight expected (12.5%), seven missing hours, and five hours of publication lag. The screenshots show sampled, partial coverage.
+Dashboard coverage at the production capture: one published archive hour out of eight expected (12.5%), seven missing hours, and five hours of publication lag. The screenshots show sampled, partial coverage; production remains paused at one published hour.
 
-The Lakeflow job screenshot shows the manifest-derived 27-task dev graph. The successful run screenshot shows all 27 tasks succeeding after repair. The repair timeline shows the controlled Bronze validation failure, task retries, successful reruns, publication, and retention preview. The relevant run is `1072963352905360`; the final native repair is `521325142453945`.
+The Lakeflow job screenshot shows the compact manifest-derived 16-task dev graph on the Tasks tab. The successful run screenshot shows all 16 tasks succeeded in run `66629452852813`, the scheduled `PERIODIC` run that ingested and published UTC hour `2026-12-22-07` in 310.9 seconds. The task-list capture hides the Resource column and omits the job details sidebar, so recent workspace paths and account identity are not included.

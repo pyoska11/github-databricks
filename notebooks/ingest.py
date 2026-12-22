@@ -16,6 +16,9 @@ for name, default in {
     "lookback_hours": "12",
     "max_hours": "1",
     "hour": "",
+    "recovery_mode": "scheduled",
+    "publication_lag_minutes": "50",
+    "scheduled_time": "",
     "run_id": "",
 }.items():
     dbutils.widgets.text(name, default)
@@ -31,6 +34,18 @@ hours = discover(
     int(dbutils.widgets.get("max_hours")),
     dbutils.widgets.get("hour"),
     datetime.now(UTC),
+    scheduled_time=dbutils.widgets.get("scheduled_time"),
+    recovery_mode=dbutils.widgets.get("recovery_mode"),
+    publication_lag_minutes=int(dbutils.widgets.get("publication_lag_minutes")),
 )
-results = [ingest(spark, target, hour, dbutils.widgets.get("run_id")) for hour in hours]
+results = [
+    ingest(
+        spark, target, hour, dbutils.widgets.get("run_id"), replay=bool(dbutils.widgets.get("hour"))
+    )
+    for hour in hours
+]
+dbutils.jobs.taskValues.set(key="selected_hours", value=json.dumps(hours))
+dbutils.jobs.taskValues.set(
+    key="ingestion_results", value=json.dumps(results, separators=(",", ":"))
+)
 dbutils.notebook.exit(json.dumps(results))

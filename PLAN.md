@@ -103,7 +103,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ### Additional portfolio acceptance gates
 
-- [x] Capture the required seven screenshots from the published UI. Production Dashboard and Genie plus dev Lakeflow DAG, successful run, and repair timeline are real captures; no mock screenshots were used.
+- [x] Capture the required seven screenshots from the published UI. Production Dashboard and Genie plus dev Lakeflow DAG and successful run are real captures; the Lakeflow pair was recaptured on 2026-12-22 and no mock screenshots were used.
 - [x] Verify production Dashboard datasets and Genie answers after updated models and resources are deployed.
 - [x] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
 
@@ -120,3 +120,16 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Push the implementation and documentation updates to PR #1. Follow-up commit `21c91b0`; GitHub Actions push run `49797395028` and PR run `49797408276` passed.
 - [x] Capture and visually review the dev model DAG, successful repaired run, and repair history in the authenticated Edge UI. Images are embedded in the README and exclude identity and workspace paths.
 - [x] Refresh the PR description and review comment with screenshot links, cloud evidence, benchmark, passing CI, and remaining quota limitations. PR #1 remains open and unmerged.
+
+## PR #1 follow-up — compact DAG, scheduled reliability, and cadence evidence (2026-12-22)
+
+- [x] Replace the 27-task `run_<model>`/`test_<model>` graph with a manifest-generated 16-task compact graph: `ingest`, `bronze_validation`, `work_gate`, ten `build_<model>` tasks using `dbt build`, one cross-model validation task, `publish`, and `retention`. Keep one archive per run and one concurrent run.
+- [x] Verify selector coverage and dependency semantics: each build selector resolves to exactly one model; all 32 data tests and four unit tests are selected exactly once; cross-model tests run once after their referenced models; publish waits on terminal model branches plus cross-model validation; generated graph `--check` passes.
+- [x] Fix scheduled-run failures: check ledger schema before `ALTER TABLE ... ADD COLUMNS`; treat naive trigger timestamps as UTC; give the scheduled hour priority while retaining bounded durable-ledger recovery and `next_attempt_at` backoff; add regression tests for schema migration, naive trigger time, scheduled priority, recovery mode, and one-archive cap.
+- [x] Make the publication lag configurable through bundle, job, notebooks, and dbt coverage; remove the unused duplicate Bronze validation variable and widget; raise the retention timeout to 300 seconds after a publication-successful correction run timed out in retention.
+- [x] Deploy dev bundle version 26 and verify scheduled `PERIODIC` run `66629452852813` ingested and published `2026-12-22-07` in 310.9 seconds with all 16 tasks succeeded. Record ledger bytes, rows, quarantine, timings, and warehouse reconciliation.
+- [x] Verify deferred-archive handling in run `1116760057851457`: a real 404 became a pending ledger row with backoff, Bronze validation set `process_required=false`, and all 13 downstream tasks were excluded without publication.
+- [x] Verify durable recovery and idempotent correction: recovery run `808920524269685` processed `2026-12-21-20` and reconciled Bronze/Silver/Gold; correction run `719754430760695` reused the archive checkpoint, rebuilt all models, restored the published checksum, and produced identical counts and event hash.
+- [x] Record real quota evidence: 100 consecutive failed scheduled runs from `ALTER TABLE ... ADD COLUMNS IF NOT EXISTS`, 21–24 runs/day at 2.944–3.754 jobs DBU/day, no scheduled triggers for 15 hours after `2026-12-21T16:50Z`, and Free Edition fair-usage shutdown behavior. Reject 24/day and set dev to the next bounded four-archives-per-day evaluation; keep production paused at one daily archive.
+- [x] Recapture the Lakeflow DAG and successful-run screenshots from the authenticated Orca embedded browser, remove the stale 27-task repair screenshot, hide the Resource column and job details sidebar, and update README, PLAN, implementation report, and screenshot provenance.
+- [x] Keep the Olist catalog `olist_project` and job `60397381576699` untouched; keep production at deployment version 6 with a paused daily 04:00 UTC schedule.

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import yaml
-from generate_job_tasks import render_tasks, topological_order
+from generate_job_tasks import render_tasks, topological_order, transitive_reduction
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -12,67 +12,132 @@ def load_job():
     return bundle["resources"]["jobs"]["github_activity"]
 
 
-def test_generated_tasks_match_current_dbt_manifest():
-    manifest = json.loads((ROOT / "dbt/target/manifest.json").read_text())
-    job = load_job()
+def manifest():
+    return json.loads((ROOT / "dbt/target/manifest.json").read_text())
+
+
+def test_generated_tasks_match_manifest_and_use_one_build_per_model():
+    job_tasks = load_job()["tasks"]
     generated = [
-        task for task in job["tasks"] if task["task_key"].startswith(("run_", "test_", "unit_"))
+        task for task in job_tasks if task["task_key"].startswith(("build_", "cross_model_"))
     ]
-    assert generated == render_tasks(manifest)
-
-
-def test_model_runs_wait_for_model_validation_and_tests_are_nonempty():
-    job = load_job()
-    tasks = {task["task_key"]: task for task in job["tasks"]}
-    manifest = json.loads((ROOT / "dbt/target/manifest.json").read_text())
-    models = {
-        node_id: node
-        for node_id, node in manifest["nodes"].items()
+    assert generated == render_tasks(manifest())
+    builds = [task for task in generated if task["task_key"].startswith("build_")]
+    models = [
+        node
+        for node in manifest()["nodes"].values()
         if node.get("resource_type") == "model"
         and node.get("config", {}).get("materialized") not in {"ephemeral", "disabled"}
-    }
-    names = {node["name"]: node_id for node_id, node in models.items()}
-    for model, node_id in names.items():
-        run = tasks[f"run_{model}"]
-        test = tasks[f"test_{model}"]
-        run_command = run["dbt_task"]["commands"]
-        test_command = test["dbt_task"]["commands"]
-        assert len(run_command) == len(test_command) == 1
-        assert run_command[0].startswith(f"dbt run --select {model} ")
-        assert "--indirect-selection cautious" in test_command[0]
-        assert "--exclude test_type:unit" in test_command[0]
-        assert test_command[0].startswith("dbt test --select ")
-        assert {d["task_key"] for d in test.get("depends_on", [])} >= {f"run_{model}"}
-        for dependency in models[node_id].get("depends_on", {}).get("nodes", []):
-            if dependency in models:
-                upstream = models[dependency]["name"]
-                assert f"test_{upstream}" in {d["task_key"] for d in run.get("depends_on", [])}
-
-
-def test_dbt_test_nodes_and_unit_tests_are_each_selected_once():
-    tasks = [
-        task for task in load_job()["tasks"] if task["task_key"].startswith(("test_", "unit_"))
     ]
-    commands = [task["dbt_task"]["commands"][0] for task in tasks]
-    manifest = json.loads((ROOT / "dbt/target/manifest.json").read_text())
-    for test in manifest["nodes"].values():
-        if test.get("resource_type") == "test" and test.get("original_file_path", "").startswith(
-            "tests/"
-        ):
-            selector = f"path:{test['original_file_path']}"
-            assert sum(selector in command for command in commands) == 1
-    for test in manifest.get("unit_tests", {}).values():
-        selector = f"test_type:unit,test_name:{test['name']}"
+    assert len(builds) == len(models) == 10
+    assert all(
+        len(task["dbt_task"]["commands"]) == 1
+        and task["dbt_task"]["commands"][0].startswith("dbt build --select ")
+        for task in builds
+    )
+    assert not any(task["task_key"].startswith(("run_", "test_", "unit_")) for task in job_tasks)
+
+    commands = [task["dbt_task"]["commands"][0] for task in generated]
+    for test in manifest()["nodes"].values():
+        if test.get("resource_type") != "test":
+            continue
+        selector = (
+            f"path:{test['original_file_path']}"
+            if test.get("original_file_path", "").startswith("tests/")
+            else f"test_name:{test['name']}"
+        )
         assert sum(selector in command for command in commands) == 1
 
 
-def test_task_dependencies_are_acyclic_and_publish_waits_for_all_models():
+def test_cross_model_tests_run_once_after_referenced_models_and_publish_is_terminal():
     tasks = {task["task_key"]: task for task in load_job()["tasks"]}
-    dependencies = {
-        key: {item["task_key"] for item in task.get("depends_on", [])}
-        for key, task in tasks.items()
+    generated = render_tasks(manifest())
+    cross = [task for task in generated if task["task_key"] == "cross_model_validation"]
+    assert len(cross) == 1
+    command = cross[0]["dbt_task"]["commands"][0]
+    refs = set()
+    selectors = []
+    for test in manifest()["nodes"].values():
+        if test.get("resource_type") != "test":
+            continue
+        parents = [
+            manifest()["nodes"][parent]["name"]
+            for parent in test.get("depends_on", {}).get("nodes", [])
+            if parent in manifest()["nodes"]
+            and manifest()["nodes"][parent].get("resource_type") == "model"
+            and manifest()["nodes"][parent].get("config", {}).get("materialized")
+            not in {"ephemeral", "disabled"}
+        ]
+        if len(set(parents)) > 1:
+            selector = (
+                f"path:{test['original_file_path']}"
+                if test.get("original_file_path", "").startswith("tests/")
+                else f"test_name:{test['name']}"
+            )
+            selectors.append(selector)
+            refs.update(parents)
+    assert len(selectors) == len(set(selectors))
+    assert all(command.count(selector) == 1 for selector in selectors)
+    cross_deps = {dep["task_key"] for dep in cross[0].get("depends_on", [])}
+    assert "work_gate" in cross_deps
+
+    graph = {
+        key: {dep["task_key"] for dep in task.get("depends_on", [])} for key, task in tasks.items()
     }
-    assert all(parent in tasks for parents in dependencies.values() for parent in parents)
-    topological_order(dependencies)
-    publish_dependencies = dependencies["publish"]
-    assert publish_dependencies == {key for key in tasks if key.startswith("test_")}
+    topological_order(graph)
+    reachable = {}
+    for key in tasks:
+        reachable[key] = set(graph[key])
+        for parent in graph[key]:
+            reachable[key].update(reachable.get(parent, set()))
+    assert all(f"build_{name}" in reachable["cross_model_validation"] for name in refs)
+    publish = graph["publish"]
+    model_keys = {key for key in tasks if key.startswith("build_")}
+    leaves = {
+        key
+        for key in model_keys
+        if not any(key in parents for name, parents in graph.items() if name in model_keys)
+    }
+    assert publish == leaves | {"cross_model_validation"}
+    assert all(
+        f"build_{name}" in reachable[f"build_{child}"]
+        for child, parents in _model_edges(manifest()).items()
+        for name in parents
+    )
+
+
+def _model_edges(parsed):
+    nodes = parsed["nodes"]
+    model_ids = {
+        key
+        for key, node in nodes.items()
+        if node.get("resource_type") == "model"
+        and node.get("config", {}).get("materialized") not in {"ephemeral", "disabled"}
+    }
+    from generate_job_tasks import materialized_parents
+
+    return {
+        nodes[key]["name"]: materialized_parents(key, nodes, {x: nodes[x] for x in model_ids})
+        for key in model_ids
+    }
+
+
+def test_transitive_reduction_preserves_reachability_and_removes_redundant_edges():
+    graph = {"a": set(), "b": {"a"}, "c": {"a"}, "d": {"a", "b", "c"}}
+    reduced = transitive_reduction(graph)
+    assert reduced["d"] == {"b", "c"}
+    assert topological_order(reduced) == ["a", "b", "c", "d"]
+
+
+def test_job_uses_bounded_schedule_and_paused_prod():
+    bundle = yaml.safe_load((ROOT / "databricks.yml").read_text())
+    assert bundle["variables"]["schedule_cron"]["default"] == "0 0 4 * * ?"
+    assert bundle["variables"]["schedule_state"]["default"] == "PAUSED"
+    assert bundle["variables"]["archive_publication_lag_minutes"]["default"] == "50"
+    assert bundle["variables"]["max_hours"]["default"] == "1"
+    assert bundle["targets"]["dev"]["variables"]["schedule_cron"] == "0 50 0,6,12,18 * * ?"
+    assert bundle["targets"]["dev"]["variables"]["schedule_state"] == "UNPAUSED"
+    job = load_job()
+    assert job["max_concurrent_runs"] == 1
+    assert bundle["targets"]["prod"]["variables"]["schedule_cron"] == "0 0 4 * * ?"
+    assert bundle["targets"]["prod"]["variables"]["schedule_state"] == "PAUSED"

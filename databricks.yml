@@ -27,6 +27,8 @@ variables:
     default: "12"
   max_hours:
     default: "1"
+  archive_publication_lag_minutes:
+    default: "50"
   schedule_cron:
     default: "0 0 4 * * ?"
   schedule_state:
@@ -35,9 +37,13 @@ variables:
 targets:
   dev:
     default: true
+    variables:
+      schedule_cron: "0 50 0,6,12,18 * * ?"
+      schedule_state: UNPAUSED
   prod:
     mode: production
     variables:
+      schedule_cron: "0 0 4 * * ?"
       schedule_state: PAUSED
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

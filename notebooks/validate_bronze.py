@@ -20,18 +20,27 @@ if fixture == "fail" and schema != "dev":
 ledger = f"{catalog}.{schema}.ingestion_ledger"
 bronze = f"{catalog}.{schema}.bronze"
 spark.conf.set("spark.sql.session.timeZone", "UTC")
-rows = spark.sql(
-    f"""
-        SELECT source_hour, checksum, status, bronze_rows, quarantine_rows, archive_path
-        FROM {ledger}
-        WHERE source = 'opendigger' AND run_id = :run_id
-        ORDER BY source_hour
-    """,
-    args={"run_id": run_id},
-).collect()
+selected_hours = json.loads(
+    dbutils.jobs.taskValues.get(taskKey="ingest", key="selected_hours", default="[]")
+)
+rows = []
+for hour in selected_hours:
+    row = spark.sql(
+        f"""SELECT source_hour, checksum, status, bronze_rows, quarantine_rows, archive_path,
+                   published_checksum FROM {ledger}
+            WHERE source = 'opendigger' AND source_hour = :hour LIMIT 1""",
+        args={"hour": hour},
+    ).first()
+    if row:
+        rows.append(row)
 
 validated = []
+pending = []
+process_required = False
 for row in rows:
+    if row.status == "pending":
+        pending.append(row.source_hour)
+        continue
     if row.status != "complete" or not row.checksum or not row.archive_path:
         raise ValueError(f"Ingestion ledger is not complete for {row.source_hour}")
     actual = spark.sql(
@@ -49,8 +58,31 @@ for row in rows:
     ):
         raise ValueError(f"Bronze counts do not reconcile for {row.source_hour}")
     validated.append(row.source_hour)
+    process_required = process_required or row.checksum != row.published_checksum
+
+pending_corrections = (
+    spark.sql(
+        f"""SELECT count(*) AS n FROM {ledger}
+        WHERE source = 'opendigger' AND status = 'complete' AND checksum IS NOT NULL
+          AND NOT (checksum <=> published_checksum)"""
+    )
+    .first()
+    .n
+)
+process_required = process_required or pending_corrections > 0
 
 if fixture == "fail":
     raise ValueError("Controlled Bronze validation failure fixture")
 
-dbutils.notebook.exit(json.dumps({"validated_hours": validated, "run_id": run_id}))
+dbutils.jobs.taskValues.set(key="process_required", value=process_required)
+dbutils.notebook.exit(
+    json.dumps(
+        {
+            "validated_hours": validated,
+            "pending_hours": pending,
+            "pending_corrections": pending_corrections,
+            "process_required": process_required,
+            "run_id": run_id,
+        }
+    )
+)
