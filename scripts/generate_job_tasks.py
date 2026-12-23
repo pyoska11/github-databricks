@@ -11,8 +11,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 START = "        # BEGIN GENERATED DBT TASKS\n"
 END = "        # END GENERATED DBT TASKS\n"
-PUBLISH_START = "            # BEGIN GENERATED PUBLISH DEPENDENCIES\n"
-PUBLISH_END = "            # END GENERATED PUBLISH DEPENDENCIES\n"
+VALIDATION_START = "            # BEGIN GENERATED VALIDATION DEPENDENCIES\n"
+VALIDATION_END = "            # END GENERATED VALIDATION DEPENDENCIES\n"
 
 
 def render_tasks(manifest: dict) -> list[dict]:
@@ -68,7 +68,7 @@ def render_tasks(manifest: dict) -> list[dict]:
     for model in model_order:
         dependencies = [f"build_{parent}" for parent in sorted(reduced_parents[model])]
         if model in roots:
-            dependencies.append("work_gate")
+            dependencies.append("transform_gate")
         tasks.append(
             dbt_task(
                 task_key=f"build_{model}",
@@ -76,7 +76,8 @@ def render_tasks(manifest: dict) -> list[dict]:
                     f"dbt build --select {model} {' '.join(sorted(model_tests[model]))} "
                     "--indirect-selection cautious "
                     f'--vars \'{{"coverage_start":"${{var.start_hour}}",'
-                    f'"archive_publication_lag_minutes":${{var.archive_publication_lag_minutes}}}}\''
+                    f'"archive_publication_lag_minutes":${{var.archive_publication_lag_minutes}},'
+                    f'"source_schema":"${{bundle.target}}"}}\''
                 ),
                 dependencies=sorted(dependencies),
                 timeout=540,
@@ -88,14 +89,15 @@ def render_tasks(manifest: dict) -> list[dict]:
         minimal_cross_parents = remove_redundant_parents(cross_parents, model_parents)
         selectors = " ".join(selector for selector, _ in sorted(cross_tests))
         dependencies = [f"build_{name}" for name in sorted(minimal_cross_parents)]
-        dependencies.append("work_gate")
+        dependencies.append("transform_gate")
         tasks.append(
             dbt_task(
                 task_key="cross_model_validation",
                 command=(
                     f"dbt test --select {selectors} --indirect-selection cautious "
                     f'--vars \'{{"coverage_start":"${{var.start_hour}}",'
-                    f'"archive_publication_lag_minutes":${{var.archive_publication_lag_minutes}}}}\''
+                    f'"archive_publication_lag_minutes":${{var.archive_publication_lag_minutes}},'
+                    f'"source_schema":"${{bundle.target}}"}}\''
                 ),
                 dependencies=dependencies,
                 timeout=540,
@@ -173,14 +175,14 @@ def dbt_task(task_key: str, command: str, dependencies: list[str], timeout: int)
             "project_directory": "../dbt",
             "warehouse_id": "${var.warehouse_id}",
             "catalog": "${var.catalog}",
-            "schema": "${bundle.target}",
+            "schema": "${var.candidate_schema}",
             "commands": [command],
         },
     }
     if dependencies:
         task["depends_on"] = [
             {"task_key": dependency, "outcome": "true"}
-            if dependency == "work_gate"
+            if dependency == "transform_gate"
             else {"task_key": dependency}
             for dependency in dependencies
         ]
@@ -200,17 +202,17 @@ def update_resource(manifest_path: Path, resource_path: Path, check: bool = Fals
         for node_id, node in model_nodes(manifest).items()
     }
     reduced = transitive_reduction(model_parents)
-    publish_dependencies = sorted(
+    validation_dependencies = sorted(
         f"build_{name}"
         for name, parents in reduced.items()
         if not any(name in p for p in reduced.values())
     )
     if any(task["task_key"] == "cross_model_validation" for task in tasks):
-        publish_dependencies.append("cross_model_validation")
-    generated_publish = "".join(
-        f"            - task_key: {task_key}\n" for task_key in sorted(publish_dependencies)
+        validation_dependencies.append("cross_model_validation")
+    generated_validation = "".join(
+        f"            - task_key: {task_key}\n" for task_key in sorted(validation_dependencies)
     )
-    updated = replace_section(content, PUBLISH_START, PUBLISH_END, generated_publish)
+    updated = replace_section(content, VALIDATION_START, VALIDATION_END, generated_validation)
     if check:
         return resource_path.read_text() == updated
     resource_path.write_text(updated)

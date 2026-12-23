@@ -30,7 +30,12 @@ def run_notebook(tmp_path, mode, archive_already_deleted=False):
         )
     ]
     dbutils = Mock()
-    params = {"catalog": "github_activity", "schema": "dev", "retention_mode": mode}
+    params = {
+        "catalog": "github_activity",
+        "schema": "dev",
+        "retention_mode": mode,
+        "max_retire_hours": "100",
+    }
     dbutils.widgets.get.side_effect = params.__getitem__
     with patch("pathlib.Path", return_value=base):
         runpy.run_path(str(NOTEBOOK), init_globals={"dbutils": dbutils, "spark": spark})
@@ -44,6 +49,8 @@ def test_retention_stays_within_verified_source_hour(tmp_path, mode):
     result, spark, archive, obsolete, unrelated = run_notebook(tmp_path, mode)
     assert result["eligible_hours"] == [HOUR]
     assert result["eligible_bronze_rows"] == 12
+    assert result["max_retire_hours"] == 100
+    assert "LIMIT 100" in spark.sql.call_args_list[0].args[0]
     assert unrelated.exists()
     if mode == "preview":
         assert spark.sql.call_count == 1

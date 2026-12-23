@@ -27,9 +27,15 @@ def hour_key(hour):
 
 
 def namespace(catalog, schema):
-    if catalog != "github_activity" or not re.fullmatch(r"(dev|prod)", schema):
+    if catalog != "github_activity" or not re.fullmatch(r"(dev|prod)(_candidate)?", schema):
         raise ValueError("Expected github_activity and the dev or prod schema")
     return f"{catalog}.{schema}"
+
+
+def candidate_schema(catalog, schema):
+    if catalog != "github_activity" or schema not in {"dev", "prod"}:
+        raise ValueError("Expected github_activity and the dev or prod schema")
+    return f"{catalog}.{schema}_candidate"
 
 
 def finalized_hour(now, publication_lag_minutes):
@@ -75,6 +81,39 @@ def initialize(spark, target):
             quarantine_reason STRING, malformed_record STRING
         ) USING DELTA
     """)
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {target}.transform_batches (
+            batch_id STRING NOT NULL, run_id STRING, status STRING NOT NULL,
+            item_count INT, created_at TIMESTAMP, validated_at TIMESTAMP,
+            published_at TIMESTAMP, error_message STRING
+        ) USING DELTA
+    """)
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {target}.transform_batch_items (
+            batch_id STRING NOT NULL, source STRING NOT NULL, source_hour STRING NOT NULL,
+            checksum STRING NOT NULL, validated BOOLEAN NOT NULL, published BOOLEAN NOT NULL,
+            created_at TIMESTAMP, published_at TIMESTAMP
+        ) USING DELTA
+    """)
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {target}.ingestion_gap_state (
+            source STRING NOT NULL, cursor_hour STRING NOT NULL, updated_at TIMESTAMP
+        ) USING DELTA
+    """)
+    # Published analytics resolve visibility from the atomic ledger publication state.
+    spark.sql(f"""
+        CREATE OR REPLACE VIEW {target}.publication_scope AS
+        SELECT source, source_hour, published_checksum
+        FROM {target}.ingestion_ledger
+        WHERE source = 'opendigger' AND status = 'complete'
+          AND published_checksum IS NOT NULL
+    """)
+    # Candidate builds use the candidate schema views instead of this empty placeholder.
+    spark.sql(f"""
+        CREATE OR REPLACE VIEW {target}.batch_items AS
+        SELECT CAST(NULL AS STRING) AS source_hour, CAST(NULL AS STRING) AS checksum
+        WHERE 1 = 0
+    """)
 
 
 def scheduled_hour_needs_attempt(spark, target, hour, now):
@@ -94,6 +133,136 @@ def scheduled_hour_needs_attempt(spark, target, hour, now):
     return row.next_attempt_at is None or row.next_attempt_at.replace(tzinfo=UTC) <= now
 
 
+def gap_cursor(spark, target, start_hour):
+    row = spark.sql(
+        f"""
+            SELECT cursor_hour
+            FROM {target}.ingestion_gap_state
+            WHERE source = :source
+            LIMIT 1
+        """,
+        args={"source": SOURCE},
+    ).first()
+    if row is not None and row.cursor_hour:
+        return hour_key(row.cursor_hour)
+    return hour_key(start_hour)
+
+
+def next_gap_cursor(cursor_hour, start_hour, latest_finalized, known_hours):
+    first = max(hour_key(cursor_hour), hour_key(start_hour))
+    if first > latest_finalized:
+        return first
+    current = first
+    while current <= latest_finalized and current.strftime(HOUR_FORMAT) in known_hours:
+        current += timedelta(hours=1)
+    return current
+
+
+def advance_gap_cursor(spark, target, start_hour, latest_finalized):
+    cursor = gap_cursor(spark, target, start_hour)
+    first = max(cursor, hour_key(start_hour))
+    if first <= latest_finalized:
+        known = {
+            row.source_hour
+            for row in spark.sql(
+                f"""
+                SELECT source_hour FROM {target}.ingestion_ledger
+                WHERE source = :source AND source_hour >= :first AND source_hour <= :last
+            """,
+                args={
+                    "source": SOURCE,
+                    "first": first.strftime(HOUR_FORMAT),
+                    "last": latest_finalized.strftime(HOUR_FORMAT),
+                },
+            ).collect()
+        }
+    else:
+        known = set()
+    next_cursor = next_gap_cursor(
+        cursor.strftime(HOUR_FORMAT),
+        start_hour,
+        latest_finalized,
+        known,
+    ).strftime(HOUR_FORMAT)
+    spark.sql(
+        f"""
+        MERGE INTO {target}.ingestion_gap_state AS state
+        USING (SELECT :source AS source) AS input
+        ON state.source = input.source
+        WHEN MATCHED THEN UPDATE SET cursor_hour = :cursor, updated_at = current_timestamp()
+        WHEN NOT MATCHED THEN INSERT (source, cursor_hour, updated_at)
+        VALUES (:source, :cursor, current_timestamp())
+        """,
+        args={"source": SOURCE, "cursor": next_cursor},
+    )
+    return next_cursor
+
+
+def coverage_summary(spark, target, start_hour, latest_finalized):
+    first = hour_key(start_hour)
+    if first > latest_finalized:
+        return {
+            "expected_hours": 0,
+            "published_hours": 0,
+            "missing_hours": 0,
+            "pending_hours": 0,
+            "failed_hours": 0,
+            "awaiting_publication_hours": 0,
+            "backlog_hours": 0,
+            "availability": 1.0,
+        }
+    rows = spark.sql(
+        f"""
+        SELECT source_hour, status, checksum, published_checksum
+        FROM {target}.ingestion_ledger
+        WHERE source = :source AND source_hour >= :first AND source_hour <= :last
+        """,
+        args={
+            "source": SOURCE,
+            "first": first.strftime(HOUR_FORMAT),
+            "last": latest_finalized.strftime(HOUR_FORMAT),
+        },
+    ).collect()
+    ledger = {row.source_hour: row for row in rows}
+    expected = int((latest_finalized - first).total_seconds() // 3600) + 1
+    counts = {
+        "published": 0,
+        "missing": 0,
+        "pending": 0,
+        "failed": 0,
+        "awaiting": 0,
+    }
+    current = first
+    while current <= latest_finalized:
+        hour = current.strftime(HOUR_FORMAT)
+        row = ledger.get(hour)
+        if row is None:
+            counts["missing"] += 1
+        elif (
+            row.status == "complete"
+            and row.checksum is not None
+            and row.checksum == row.published_checksum
+        ):
+            counts["published"] += 1
+        elif row.status == "pending":
+            counts["pending"] += 1
+        elif row.status in {"running", "complete"}:
+            counts["awaiting"] += 1
+        else:
+            counts["failed"] += 1
+        current += timedelta(hours=1)
+    return {
+        "expected_hours": expected,
+        "published_hours": counts["published"],
+        "missing_hours": counts["missing"],
+        "pending_hours": counts["pending"],
+        "failed_hours": counts["failed"],
+        "awaiting_publication_hours": counts["awaiting"],
+        "backlog_hours": expected - counts["published"],
+        "availability": round(counts["published"] / expected, 4) if expected else 1.0,
+    }
+
+
 def discover(
     spark,
     target,
@@ -104,7 +273,8 @@ def discover(
     now,
     scheduled_time="",
     recovery_mode="scheduled",
-    publication_lag_minutes=50,
+    publication_lag_minutes=60,
+    force_recheck=False,
 ):
     if not 1 <= lookback_hours <= 48 or limit != 1:
         raise ValueError(
@@ -123,6 +293,7 @@ def discover(
             existing
             and existing.status == "complete"
             and existing.checksum == existing.published_checksum
+            and not force_recheck
         ):
             return []
         return [replay]
@@ -130,6 +301,8 @@ def discover(
     first_allowed = hour_key(start_hour)
     if recovery_mode == "scheduled":
         expected = hour_key(scheduled_archive_hour(scheduled_time or now, publication_lag_minutes))
+        if expected > latest_finalized:
+            raise ValueError("Scheduled archive hour exceeds the latest finalized archive hour")
         if expected >= first_allowed and scheduled_hour_needs_attempt(spark, target, expected, now):
             return [expected.strftime(HOUR_FORMAT)]
     elif recovery_mode != "recover":
@@ -163,7 +336,11 @@ def discover(
     if recoverable:
         return list(dict.fromkeys(recoverable))[:limit]
 
-    first = max(first_allowed, latest_finalized - timedelta(hours=lookback_hours - 1))
+    # Durable gap cursor keeps never-attempted hours recoverable after long downtime.
+    cursor = gap_cursor(spark, target, start_hour)
+    first = max(first_allowed, cursor)
+    if first > latest_finalized:
+        return []
     known = {
         row.source_hour
         for row in spark.sql(
@@ -242,34 +419,88 @@ def write_bronze(spark, target, hour, archive):
     return distribution, stats.rows, stats.quarantined
 
 
-def ingest(spark, target, hour, run_id, replay=False):
-    if not replay:
-        checkpoint = spark.sql(
-            f"""
-            SELECT checksum, archive_path
-            FROM {target}.ingestion_ledger
-            WHERE source = :source AND source_hour = :hour AND status = 'complete'
-              AND checksum IS NOT NULL AND NOT (checksum <=> published_checksum)
-            LIMIT 1
+def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
+    existing = spark.sql(
+        f"""
+        SELECT status, checksum, published_checksum, archive_path
+        FROM {target}.ingestion_ledger
+        WHERE source = :source AND source_hour = :hour
+        LIMIT 1
         """,
-            args={"source": SOURCE, "hour": hour},
-        ).first()
-        if checkpoint:
-            path = Path(checkpoint.archive_path) if checkpoint.archive_path else None
-            expected_dir = Path("/Volumes") / target.replace(".", "/") / "archives"
-            if (
-                not path
-                or path.parent != expected_dir
-                or path.name != f"{hour}-{checkpoint.checksum}.json.gz"
-                or not path.is_file()
-            ):
-                raise FileNotFoundError(f"Completed archive checkpoint is missing for {hour}")
+        args={"source": SOURCE, "hour": hour},
+    ).first()
+    if (
+        not replay
+        and existing
+        and existing.status == "complete"
+        and existing.checksum is not None
+        and existing.checksum != existing.published_checksum
+    ):
+        path = Path(existing.archive_path) if existing.archive_path else None
+        expected_dir = Path("/Volumes") / target.replace(".", "/") / "archives"
+        if (
+            not path
+            or path.parent != expected_dir
+            or path.name != f"{hour}-{existing.checksum}.json.gz"
+            or not path.is_file()
+        ):
+            raise FileNotFoundError(f"Completed archive checkpoint is missing for {hour}")
+        return {
+            "source_hour": hour,
+            "status": "complete",
+            "reused_checkpoint": True,
+            "checksum": existing.checksum,
+        }
+    published_recheck = (
+        force_recheck
+        and existing is not None
+        and existing.status == "complete"
+        and existing.checksum is not None
+        and existing.checksum == existing.published_checksum
+    )
+    if published_recheck:
+        volume = Path("/Volumes") / target.replace(".", "/") / "archives"
+        try:
+            with session() as client:
+                archive = download(client, hour, volume)
+        except Exception as error:  # noqa: BLE001 - classify upstream and transport failures
+            category = error_category(error)
+            spark.sql(
+                f"""
+                UPDATE {target}.ingestion_ledger
+                SET error_category = :category, error_message = :message,
+                    updated_at = current_timestamp()
+                WHERE source = :source AND source_hour = :hour
+                """,
+                args={
+                    "source": SOURCE,
+                    "hour": hour,
+                    "category": category,
+                    "message": str(error)[:1000],
+                },
+            )
             return {
                 "source_hour": hour,
                 "status": "complete",
-                "reused_checkpoint": True,
-                "checksum": checkpoint.checksum,
+                "recheck": "unavailable",
+                "error_category": category,
             }
+        if archive.checksum == existing.checksum:
+            return {
+                "source_hour": hour,
+                "status": "complete",
+                "recheck": "unchanged",
+                "checksum": archive.checksum,
+            }
+        return _record_downloaded_archive(
+            spark,
+            target,
+            hour,
+            run_id,
+            archive,
+            replay=True,
+            published_recheck=True,
+        )
 
     keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
     spark.sql(
@@ -292,7 +523,7 @@ def ingest(spark, target, hour, run_id, replay=False):
     try:
         with session() as client:
             archive = download(client, hour, volume)
-        distribution, rows, quarantined = write_bronze(spark, target, hour, archive)
+        return _write_and_complete(spark, target, hour, archive, started)
     except Exception as error:
         category = error_category(error)
         spark.sql(
@@ -319,6 +550,67 @@ def ingest(spark, target, hour, run_id, replay=False):
         if category == "not_published":
             return {"source_hour": hour, "status": "pending"}
         raise
+
+
+def _record_downloaded_archive(
+    spark,
+    target,
+    hour,
+    run_id,
+    archive,
+    replay=False,
+    published_recheck=False,
+):
+    keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
+    spark.sql(
+        f"""
+        MERGE INTO {target}.ingestion_ledger AS ledger
+        USING (SELECT :source AS source, :hour AS source_hour) AS input
+        ON ledger.source = input.source AND ledger.source_hour = input.source_hour
+        WHEN MATCHED THEN UPDATE SET status = 'running', attempts = ledger.attempts + 1,
+            run_id = :run_id, started_at = current_timestamp(), updated_at = current_timestamp(),
+            error_category = NULL, error_message = NULL, duration_seconds = NULL,
+            completed_at = NULL, next_attempt_at = NULL
+        WHEN NOT MATCHED THEN INSERT
+            (source, source_hour, url, status, attempts, run_id, started_at, updated_at)
+        VALUES (:source, :hour, :url, 'running', 1, :run_id, current_timestamp(), current_timestamp())
+    """,
+        args=keys,
+    )
+    started = time.monotonic()
+    try:
+        result = _write_and_complete(spark, target, hour, archive, started)
+    except Exception as error:
+        category = error_category(error)
+        spark.sql(
+            f"""
+            UPDATE {target}.ingestion_ledger
+            SET status = :status, error_category = :category, error_message = :message,
+                duration_seconds = :duration, updated_at = current_timestamp(),
+                next_attempt_at = timestampadd(SECOND,
+                    CAST(LEAST(3600, GREATEST(
+                        CASE WHEN :category = 'rate_limited' THEN 1800 ELSE 300 END,
+                        300 * POW(2, LEAST(attempts - 1, 4))
+                    )) AS INT), current_timestamp())
+            WHERE source = :source AND source_hour = :hour
+        """,
+            args={
+                "source": SOURCE,
+                "hour": hour,
+                "category": category,
+                "message": str(error)[:1000],
+                "status": "pending" if category == "not_published" else "failed",
+                "duration": time.monotonic() - started,
+            },
+        )
+        raise
+    if published_recheck:
+        result["recheck"] = "corrected"
+    return result
+
+
+def _write_and_complete(spark, target, hour, archive, started):
+    distribution, rows, quarantined = write_bronze(spark, target, hour, archive)
     spark.sql(
         f"""
         UPDATE {target}.ingestion_ledger
@@ -345,6 +637,7 @@ def ingest(spark, target, hour, run_id, replay=False):
     return {
         "source_hour": hour,
         "status": "complete",
+        "checksum": archive.checksum,
         "bronze_rows": rows,
         "quarantine_rows": quarantined,
     }

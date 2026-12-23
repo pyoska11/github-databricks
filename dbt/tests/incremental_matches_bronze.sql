@@ -1,9 +1,6 @@
 with represented_hours as (
     select source_hour, checksum
-    from {{ source('github', 'ingestion_ledger') }}
-    where source = 'opendigger' and status = 'complete'
-      and (archive_path is not null and completed_at >= current_timestamp() - interval 7 days
-           or not (checksum <=> published_checksum))
+    from {{ source('publication', 'batch_items') }}
 ),
 expected as (
     select bronze.source_hour, bronze.checksum, bronze.event_id, bronze.event_type,

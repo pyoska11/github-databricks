@@ -21,17 +21,12 @@ inner join {{ source('github', 'ingestion_ledger') }} as ledger
     on bronze.source = ledger.source
     and bronze.source_hour = ledger.source_hour
     and bronze.checksum = ledger.checksum
+inner join {{ source('publication', 'batch_items') }} as batch
+    on batch.source_hour = bronze.source_hour
+    and batch.checksum = bronze.checksum
 where ledger.status = 'complete'
+  and bronze.source = 'opendigger'
   and bronze.quarantine_reason is null
-{% if is_incremental() %}
-  and bronze.source_hour in (
-      select source_hour
-      from {{ source('github', 'ingestion_ledger') }}
-      where source = 'opendigger'
-        and status = 'complete'
-        and not (checksum <=> published_checksum)
-  )
-{% endif %}
 qualify row_number() over (
     partition by bronze.source_hour, bronze.event_id
     order by bronze.event_time, bronze.event_type, bronze.repo_id,

@@ -7,16 +7,20 @@ from pathlib import Path
 dbutils.widgets.text("catalog", "github_activity")
 dbutils.widgets.text("schema", "dev")
 dbutils.widgets.text("retention_mode", "preview")
+dbutils.widgets.text("max_retire_hours", "100")
 catalog = dbutils.widgets.get("catalog")
 schema = dbutils.widgets.get("schema")
 mode = dbutils.widgets.get("retention_mode")
+max_retire_hours = int(dbutils.widgets.get("max_retire_hours"))
 if (
     catalog != "github_activity"
     or schema not in {"dev", "prod"}
     or mode not in {"preview", "apply"}
+    or not 1 <= max_retire_hours <= 1000
 ):
     raise ValueError(
-        "Expected the project catalog, a dev or prod schema, and preview or apply mode"
+        "Expected the project catalog, a dev or prod schema, preview or apply mode, "
+        "and a 1–1000 hour retention cap"
     )
 
 target = f"{catalog}.{schema}"
@@ -32,7 +36,7 @@ candidates = spark.sql(f"""
       AND checksum = published_checksum AND completed_at < current_timestamp() - INTERVAL 7 DAYS
       AND archive_path IS NOT NULL
     ORDER BY completed_at
-    LIMIT 10
+    LIMIT {max_retire_hours}
 """).collect()
 
 retired = []
@@ -71,6 +75,7 @@ dbutils.notebook.exit(
     json.dumps(
         {
             "mode": mode,
+            "max_retire_hours": max_retire_hours,
             "eligible_hours": [row.source_hour for row in candidates],
             "eligible_bronze_rows": sum(row.bronze_rows for row in candidates),
             "retired_hours": retired,
