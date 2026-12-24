@@ -199,5 +199,6 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Add compatibility status migration without dropping live legacy relations. Audit ledger fields and reduce the new schema from 22 to 19 columns.
 - [x] Validate local code: Ruff lint/format, 64 pytest cases, dbt coverage (10 models/34 data tests/5 unit tests), and dev/prod bundle validation.
 - [x] Validate consolidated dbt build on a stable isolated real-data snapshot: 52/52 including hooks; execute old-to-new batch status migration SQL in an isolated schema; benchmark bounded anti-join at 1.655s for the project window and 1.993s for a synthetic 100,000-hour range (client wall only).
+- [x] GitHub Actions passed for implementation commit `3fb077e`: push run `51635007431` and PR run `51635014451`.
 - [ ] Deploy and verify clean bootstrap/replay/correction/failure-repair/retention in native Lakeflow, compare native query count/DBU and verify Dashboard/Genie after the code change. The dev soak remains active, so deployment is deferred; no production or Olist changes.
 - [ ] After the soak, snapshot legacy metadata, deploy with rollback, verify no readers, and only then remove obsolete dev relations. PR remains open and unmerged.
