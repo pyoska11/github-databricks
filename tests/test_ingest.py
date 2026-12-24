@@ -6,7 +6,7 @@ import requests
 
 from github_activity import ingest as ingest_module
 from github_activity.archive import Archive
-from github_activity.ingest import ingest, initialize, validate_ingested
+from github_activity.ingest import _write_and_complete, ingest, initialize, validate_ingested
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +76,64 @@ def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published
     assert "status = 'complete'" not in scope
 
 
+def test_ingest_validation_failure_keeps_ledger_ineligible_and_uses_full_task_lease(
+    monkeypatch, tmp_path
+):
+    leases = []
+
+    class IngestSpark:
+        def __init__(self):
+            self.statements = []
+
+        def sql(self, statement, args=None):
+            self.statements.append(statement)
+            if "SELECT source_hour, checksum, status" in statement:
+                return Result(
+                    [
+                        SimpleNamespace(
+                            source_hour="2026-12-15-07",
+                            status="running",
+                            checksum="a" * 64,
+                            bronze_rows=12,
+                            quarantine_rows=2,
+                            archive_path="/Volumes/github_activity/dev/archives/archive.json.gz",
+                            published_checksum=None,
+                        )
+                    ]
+                )
+            if "count(*) AS bronze_rows" in statement:
+                return Result([SimpleNamespace(bronze_rows=12, quarantine_rows=2)])
+            if "SELECT count(*) AS n" in statement:
+                return Result([SimpleNamespace(n=0)])
+            return Result([])
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def lock(_spark, _target, _owner, **kwargs):
+        leases.append(kwargs["lease_seconds"])
+        yield "owner"
+
+    spark = IngestSpark()
+    monkeypatch.setattr(ingest_module, "pipeline_lock", lock)
+    monkeypatch.setattr(ingest_module, "write_bronze", lambda *_: ({"WatchEvent": 12}, 12, 2))
+
+    with pytest.raises(ValueError, match="Controlled ingestion validation failure"):
+        _write_and_complete(
+            spark,
+            "github_activity.dev",
+            "2026-12-15-07",
+            archive(tmp_path, "a" * 64),
+            0.0,
+            validation_fixture="fail",
+        )
+
+    assert leases == [1500]
+    assert not any("SET status = 'complete'" in statement for statement in spark.statements)
+    assert any("SET status = 'running'" in statement for statement in spark.statements)
+    assert any("count(*) AS bronze_rows" in statement for statement in spark.statements)
+
+
 class Session:
     def __enter__(self):
         return object()
@@ -125,6 +183,30 @@ def test_force_recheck_unchanged_checksum_is_noop(monkeypatch, tmp_path):
         "checksum": checksum,
     }
     assert not any("UPDATE" in statement for statement in spark.statements)
+
+
+def test_controlled_validation_fixture_reprocesses_published_hour(monkeypatch, tmp_path):
+    checksum = "a" * 64
+    spark = prepare_recheck(monkeypatch, tmp_path, checksum, lambda *_: archive(tmp_path, checksum))
+    called = {}
+
+    def write(*args, **kwargs):
+        called["hour"] = args[2]
+        called["validation_fixture"] = kwargs["validation_fixture"]
+        return {"source_hour": args[2], "status": "failed"}
+
+    monkeypatch.setattr("github_activity.ingest._write_and_complete", write)
+    result = ingest(
+        spark,
+        "github_activity.dev",
+        "2026-12-15-07",
+        "run",
+        replay=True,
+        force_recheck=True,
+        validation_fixture="fail",
+    )
+    assert result["status"] == "failed"
+    assert called == {"hour": "2026-12-15-07", "validation_fixture": "fail"}
 
 
 def test_force_recheck_changed_checksum_records_correction(monkeypatch, tmp_path):

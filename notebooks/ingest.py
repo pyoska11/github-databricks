@@ -81,15 +81,17 @@ results = [
         dbutils.widgets.get("run_id"),
         replay=bool(dbutils.widgets.get("hour")),
         force_recheck=force_recheck,
+        validation_fixture=dbutils.widgets.get("validation_fixture"),
     )
     for hour in hours
 ]
-validation = validate_ingested(
-    spark,
-    target,
-    hours,
-    fixture=dbutils.widgets.get("validation_fixture"),
-)
+validation = validate_ingested(spark, target, [])
+validation["validated_hours"] = [
+    result["source_hour"] for result in results if result["status"] == "complete"
+]
+validation["pending_hours"] = [
+    result["source_hour"] for result in results if result["status"] == "pending"
+]
 advance_gap_cursor(
     spark,
     target,

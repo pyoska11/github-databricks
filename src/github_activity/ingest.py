@@ -420,7 +420,11 @@ def write_bronze(spark, target, hour, archive):
     return distribution, stats.rows, stats.quarantined
 
 
-def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
+def ingest(spark, target, hour, run_id, replay=False, force_recheck=False, validation_fixture=""):
+    if validation_fixture not in {"", "fail"}:
+        raise ValueError("validation_fixture must be empty or fail")
+    if validation_fixture == "fail" and not target.endswith(".dev"):
+        raise ValueError("The controlled validation fixture is restricted to the dev schema")
     existing = spark.sql(
         f"""
         SELECT status, checksum, published_checksum, archive_path
@@ -454,6 +458,7 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
         }
     published_recheck = (
         force_recheck
+        and validation_fixture != "fail"
         and existing is not None
         and existing.status == "complete"
         and existing.checksum is not None
@@ -510,7 +515,9 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
     try:
         with session() as client:
             archive = download(client, hour, volume)
-        return _write_and_complete(spark, target, hour, archive, started)
+        return _write_and_complete(
+            spark, target, hour, archive, started, validation_fixture=validation_fixture
+        )
     except Exception as error:
         category = _record_failure(spark, target, hour, error, started)
         if category == "not_published":
@@ -586,17 +593,18 @@ def _record_failure(spark, target, hour, error, started):
     return category
 
 
-def _write_and_complete(spark, target, hour, archive, started):
-    with pipeline_lock(spark, target, f"ingest-complete-{hour}"):
+def _write_and_complete(spark, target, hour, archive, started, validation_fixture=""):
+    # The ingest task has a 1,200-second hard timeout. A longer lease prevents a slow
+    # Delta write from expiring while its writer can still commit.
+    with pipeline_lock(spark, target, f"ingest-complete-{hour}", lease_seconds=1500):
         distribution, rows, quarantined = write_bronze(spark, target, hour, archive)
         spark.sql(
             f"""
             UPDATE {target}.ingestion_ledger
-            SET status = 'complete', checksum = :checksum, archive_path = :path,
+            SET status = 'running', checksum = :checksum, archive_path = :path,
                 compressed_bytes = :bytes, source_rows = :source_rows, bronze_rows = :bronze_rows,
                 quarantine_rows = :quarantined, event_counts = from_json(:counts, 'MAP<STRING, BIGINT>'),
-                completed_at = current_timestamp(), updated_at = current_timestamp(),
-                duration_seconds = :duration, next_attempt_at = NULL
+                updated_at = current_timestamp(), next_attempt_at = NULL
             WHERE source = :source AND source_hour = :hour
         """,
             args={
@@ -609,6 +617,19 @@ def _write_and_complete(spark, target, hour, archive, started):
                 "bronze_rows": rows,
                 "quarantined": quarantined,
                 "counts": json.dumps(distribution),
+            },
+        )
+        validate_ingested(spark, target, [hour], fixture=validation_fixture)
+        spark.sql(
+            f"""
+            UPDATE {target}.ingestion_ledger
+            SET status = 'complete', completed_at = current_timestamp(),
+                updated_at = current_timestamp(), duration_seconds = :duration
+            WHERE source = :source AND source_hour = :hour
+            """,
+            args={
+                "source": SOURCE,
+                "hour": hour,
                 "duration": time.monotonic() - started,
             },
         )
@@ -645,8 +666,8 @@ def validate_ingested(spark, target, selected_hours, fixture=""):
         if row.status == "pending":
             pending.append(row.source_hour)
             continue
-        if row.status != "complete" or not row.checksum or not row.archive_path:
-            raise ValueError(f"Ingestion ledger is not complete for {row.source_hour}")
+        if row.status not in {"complete", "running"} or not row.checksum or not row.archive_path:
+            raise ValueError(f"Ingestion ledger is not ready for validation for {row.source_hour}")
         actual = spark.sql(
             f"""
             SELECT count(*) AS bronze_rows,

@@ -108,6 +108,12 @@ The production job remains paused and unchanged while the compact hourly ingest,
 
 ![Successful scheduled dev compact Lakeflow run showing all four tasks succeeded](docs/screenshots/successful-pipeline-run.png)
 
+The native dbt task Output retains model and test names, timings, skips, and the final totals. These captures show the real successful build (`PASS=50/50`) and a controlled uniqueness-test failure (`PASS=12, ERROR=1, SKIP=37`); Lakeflow Repair reran the failed dbt task and publication successfully.
+
+![Native dbt task Output with all models and tests passing](docs/screenshots/dbt-output-success.png)
+
+![Native dbt task Output showing a failed uniqueness test and skipped dependents](docs/screenshots/dbt-output-failure.png)
+
 ## Measured results and limitations
 
 - **Compact successful run** `15082858367983` (2026-12-24, hour `2026-12-23-23` plus `-22`) completed in **227.475s wall** with 4 tasks and cumulative task setup **6s**, execution **218s**. `prepare_batch` 58.6s wall (setup 2s, exec 56s); `transform_gate` 0.9s; `dbt_build` 71.2s wall (setup 1s, exec 70s; dbt phase 38.88s) with **PASS=50 WARN=0 ERROR=0 SKIP=0 TOTAL=50** (10 models, 34 data tests, 5 unit tests); `publish` 95.3s wall (setup 3s, exec 92s), reconciled 310,603 + 300,787 events and published hours `2026-12-23-22` and `-23`. Warehouse query history inside the dbt task window shows 87 warehouse queries (all dbt) with 81.463s summed execution and 99.439s summed total duration.
@@ -123,9 +129,9 @@ The production job remains paused and unchanged while the compact hourly ingest,
 | Path | Tasks | Wall | Cumulative task setup / execution | Jobs SKU DBU | Warehouse DBU | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 18-task split transform `586425036233398` | 18 (2 hours) | 387.1s | 36s / 566s | 1.5942 | 0.999022 | 114 warehouse queries, 102.8s query duration |
-| Compact transform `15082858367983` | 4 (2 hours) | 227.5s | 6s / 218s | Not billed yet | Not billed yet | 87 warehouse queries, 81.463s summed execution / 99.439s summed total |
+| Compact transform `15082858367983` | 4 (2 hours) | 227.5s | 6s / 218s | **1.082039** | Not attributable per run | 87 warehouse queries, 81.463s summed execution / 99.439s summed total |
 
-All Free Edition compute stayed within the existing no-paid-services setup. `system.billing.usage` at 2026-12-24T10:16Z still had a frontier of `2026-12-23` and max `usage_end_time` `2026-12-23T23:00:00Z`, so compact-run jobs/warehouse DBU is explicitly unavailable and not claimed. Older visible December 23 totals were 13.4586 dev-jobs DBUs and 9.0290 warehouse DBUs; seven billed ingest hours averaged 0.5923 jobs DBU/hour and two paired 18-task cycles measured 1.8685–1.9862 all-SKU DBU per published hour (linear 44.84–47.67 DBU/day). Those 24/day extrapolations remain unapproved. Production stays paused at one archive per day, all dev schedules are paused, and no quota error occurred in the compact runs.
+All Free Edition compute stayed within the existing no-paid-services setup. Delayed billing now shows **1.082039 jobs DBU** for compact run `15082858367983`. Warehouse `956f28a1a104215e` shows **3.538607 DBU** across Dec 24 through `03:00Z`, but available billing metadata does not attribute that daily amount to one run; the compact run's warehouse DBU and all-SKU total remain unclaimed. Older visible December 23 totals were 13.4586 dev-jobs DBUs and 9.0290 warehouse DBUs; seven billed ingest hours averaged 0.5923 jobs DBU/hour and two paired 18-task cycles measured 1.8685–1.9862 all-SKU DBU per published hour (linear 44.84–47.67 DBU/day). Those 24/day extrapolations remain unapproved. Production stays paused, all dev schedules remain paused, and no quota error occurred in the compact runs.
 
 Production metadata was left untouched: job `148392017391427` remains `PAUSED` on its original deployment, the Olist catalog `olist_project` (68 tables) and job `60397381576699` remain present, and all writes stayed scoped to `github_activity` project paths and jobs.
 
