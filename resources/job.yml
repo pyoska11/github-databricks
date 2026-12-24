@@ -108,7 +108,7 @@ resources:
             catalog: ${var.catalog}
             schema: ${var.candidate_schema}
             commands:
-              - dbt build --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}","batch_id":"{{tasks.prepare_batch.values.batch_id}}","validation_fixture":"{{job.parameters.validation_fixture}}"}'
+              - dbt build --exclude package:elementary --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}","batch_id":"{{tasks.prepare_batch.values.batch_id}}","validation_fixture":"{{job.parameters.validation_fixture}}"}'
         - task_key: publish
           depends_on:
             - task_key: dbt_build

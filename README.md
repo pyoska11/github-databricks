@@ -114,13 +114,23 @@ The native dbt task Output retains model and test names, timings, skips, and the
 
 ![Native dbt task Output showing a failed uniqueness test and skipped dependents](docs/screenshots/dbt-output-failure.png)
 
-### Elementary OSS observability POC
+### Elementary OSS observability
 
-Elementary OSS was tested in an isolated dev schema without changing the production dbt project or its 3-job/6-task workflow. The compatible pins were `dbt-core==1.11.11`, `dbt-databricks==1.13.1`, `elementary-data[dbt1-databricks]==0.26.2`, and dbt package `elementary-data/elementary==0.26.1` on Python 3.12. The dbt Hub did not yet list package 0.26.2; `edr` 0.26.2 confirmed compatibility with package 0.26.1.
+The branch integrates the pinned OSS dbt package `elementary-data/elementary==0.26.1` with `dbt-core==1.11.11` and `dbt-databricks==1.13.1`. The package supplies its standard metadata models and run hooks; the existing candidate ownership hook remains in place. Elementary metadata uses a separate schema derived from the dbt candidate schema (`dev_candidate_elementary` in dev). The recurring business build excludes `package:elementary`; all 10 business models, 34 data tests, and 5 unit tests remain selected. Bootstrap or refresh the 30 package models only when needed:
 
-The isolated hook captured all three statuses: a passing build showed 3/3 tests passed; a controlled failure showed 1 pass, 1 fail, and 1 skipped dependent test. The stock report rendered these results and lineage/history navigation in the browser. The failure and success captures are [elementary-failure.png](docs/screenshots/elementary-failure.png) and [elementary-success.png](docs/screenshots/elementary-success.png).
+```sh
+dbt run --select package:elementary --vars '{"source_schema":"dev"}'
+```
 
-`displayHTML` accepted the 4.8 MB report in a Databricks serverless notebook, but its visible iframe stayed blank. For now the useful OSS access path is on-demand `edr report --select invocation_id:<id>` and opening the generated local HTML. No package, job, schedule, production resource, or Olist resource was changed. The POC measured hook and report overhead; see the implementation report for query counts and billing limits.
+Generate a stock HTML report on demand with Elementary CLI 0.26.2 on Python 3.12, using the `elementary` profile alias in `dbt/profiles.yml.example`. Set the Databricks host and `DATABRICKS_CONFIG_PROFILE=DEFAULT` in the environment, then select the latest or an exact invocation and disable failing-row samples:
+
+```sh
+uv run --python 3.12 --with 'elementary-data[dbt1-databricks]==0.26.2' \
+  edr report --profiles-dir <profiles-dir> --select invocation_id:<invocation-id> \
+  --disable-samples true --open-browser false
+```
+
+The command writes a local HTML report that can be opened in an authenticated local browser. Databricks notebook `displayHTML` accepted the report but rendered a blank iframe in the POC, so the README makes no claim of a working notebook embed. The earlier passing and controlled-failure report captures are [elementary-success.png](docs/screenshots/elementary-success.png) and [elementary-failure.png](docs/screenshots/elementary-failure.png); the implementation report separates those fixture results from real-project validation and billing evidence. The active soak job has not been redeployed while it runs.
 
 ## Measured results and limitations
 
@@ -132,6 +142,9 @@ The isolated hook captured all three statuses: a passing build showed 3/3 tests 
 - **Maintenance preview**: run `412610292336161`, task `452605867948603` succeeded (14.4s wall, setup 3s, exec 10s) with `{"mode":"preview","max_retire_hours":200,"eligible_hours":[],"eligible_bronze_rows":0,"retired_hours":[],"skipped_hours":[]}`. Local retention tests cover preview/apply, active-batch exclusion, exact archive deletion, and resumability.
 - **Current dev state**: 20 published hours (`2026-12-15-07` through `2026-12-24-00` in `publication_scope`), 5 genuine pending source-404 hours (`2026-12-22-11`, `-17`, `-23`, `2026-12-23-05`, `-16`), 186 missing hours, 0 failed, 0 awaiting publication, 191 backlog, availability 0.0948, 16,680,916 published source events, latest published hour `2026-12-24T00:00Z`, publication lag 1 hour, latest ingestion 72.87s from run `707265502034855`. The 20 published hours include the validated hour `2026-12-24-00`; the pending hours remain visibly missing/unpublished.
 - The first scheduled tick of the bounded soak was ingest run `1039471414972979` at 13:50 UTC. It succeeded for expected hour `2026-12-24-11`, retained 310,913 Bronze rows with 14 quarantined, and reported 20 published hours plus 6 complete hours awaiting the next transform (backlog 201, availability 0.0905). The 24-tick soak is still in progress; no sustained-cadence or POC DBU claim is made.
+- Two later scheduled ticks also succeeded: run `903106876016885` completed `2026-12-24-12` with 322,152 Bronze rows / 8 quarantined in 163.480s; run `981882346820086` completed `-13` with 322,028 Bronze rows / 7 quarantined in 149.477s. The 16:15 UTC transform `385520637157381` froze those three scheduled hours plus five historical pilot hours; its dbt task was still running at the latest check. This is three scheduled ticks, not a completed soak.
+- After that scheduled transform completed, the real dbt project was run against a shallow-cloned snapshot in a separate schema. The passing build selected all 10 business models, 34 data tests, and 5 unit tests and recorded 52/52 PASS including hooks. A controlled failure recorded `PASS=14 ERROR=1 SKIP=37 TOTAL=52`; Elementary still recorded the invocation. Rebuilding the same snapshot repaired it to 52/52 PASS. These runs never published from the isolated schema.
+- At 8 threads, the isolated integrated build took 85.97s; Elementary's end hook took 7.44s. The same 8-hour batch's pre-integration Lakeflow dbt task took 52.49s. This cross-environment comparison does not attribute the entire 33.48s difference to Elementary; query-history and billing attribution are pending. The active soak job was not redeployed.
 
 ### Benchmark comparison
 
@@ -170,7 +183,7 @@ uv run --no-sync dbt run --project-dir dbt --profiles-dir <profile-dir> --target
   --vars '{"coverage_start":"2026-12-15-07","archive_publication_lag_minutes":60,"source_schema":"dev"}'
 ```
 
-This creates main `silver_observations` and the Silver/Gold views. The candidate transform job uses the candidate schema and one unfiltered `dbt build`; `publish` is the only step that writes main `silver_observations` and ledger publication state. For later view-definition-only migrations on an existing schema, skip rebuilding the incremental observations table:
+This creates main `silver_observations` and the Silver/Gold views. The candidate transform job uses the candidate schema and one `dbt build --exclude package:elementary`; the package hook still records run results. `publish` is the only step that writes main `silver_observations` and ledger publication state. For later view-definition-only migrations on an existing schema, skip rebuilding the incremental observations table:
 
 ```sh
 uv run --no-sync dbt run --project-dir dbt --profiles-dir <profile-dir> --target dev \

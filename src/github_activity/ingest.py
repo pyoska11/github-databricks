@@ -106,16 +106,10 @@ def initialize(spark, target):
     # Published analytics always expose the last successfully published checksum,
     # even while a newer archive is pending or a correction fails.
     spark.sql(f"""
-        CREATE OR REPLACE VIEW {target}.publication_scope AS
+        CREATE VIEW IF NOT EXISTS {target}.publication_scope AS
         SELECT source, source_hour, published_checksum
         FROM {target}.ingestion_ledger
         WHERE source = 'opendigger' AND published_checksum IS NOT NULL
-    """)
-    # Candidate builds use the candidate schema views instead of this empty placeholder.
-    spark.sql(f"""
-        CREATE OR REPLACE VIEW {target}.batch_items AS
-        SELECT CAST(NULL AS STRING) AS source_hour, CAST(NULL AS STRING) AS checksum
-        WHERE 1 = 0
     """)
 
 

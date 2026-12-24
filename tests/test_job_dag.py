@@ -32,7 +32,7 @@ def test_compact_workflow_has_three_jobs_and_six_native_tasks():
         assert job["max_concurrent_runs"] == 1
 
 
-def test_transform_uses_one_unfiltered_native_dbt_build_and_blocks_publish_on_failure():
+def test_transform_uses_one_business_dbt_build_and_blocks_publish_on_failure():
     tasks = {task["task_key"]: task for task in load_jobs()["github_activity_transform"]["tasks"]}
     gate = tasks["transform_gate"]
     assert gate["depends_on"] == [{"task_key": "prepare_batch"}]
@@ -49,7 +49,7 @@ def test_transform_uses_one_unfiltered_native_dbt_build_and_blocks_publish_on_fa
     assert len(commands) == 1
     command = commands[0]
     assert command.startswith("dbt build ")
-    assert "--select" not in command and "--exclude" not in command
+    assert "--exclude package:elementary" in command
     for expected in (
         "coverage_start",
         "archive_publication_lag_minutes",
@@ -64,6 +64,16 @@ def test_transform_uses_one_unfiltered_native_dbt_build_and_blocks_publish_on_fa
     assert publish["batch_id"] == "{{tasks.prepare_batch.values.batch_id}}"
     assert "environment_key" not in tasks["publish"]
     assert dbt["environment_key"] == "dbt"
+
+
+def test_elementary_is_pinned_to_a_separate_metadata_schema_with_end_hook():
+    package = yaml.safe_load((ROOT / "dbt/packages.yml").read_text())
+    assert package["packages"] == [{"package": "elementary-data/elementary", "version": "0.26.1"}]
+    project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text())
+    assert project["on-run-start"] == ["{{ assert_candidate_batch() }}"]
+    assert project["models"]["elementary"]["+schema"] == "elementary"
+    profiles = yaml.safe_load((ROOT / "dbt/profiles.yml.example").read_text())
+    assert profiles["elementary"]["outputs"]["dev"]["schema"] == "dev_candidate_elementary"
 
 
 def test_maintenance_is_separate_low_frequency_preview_job_with_capacity():

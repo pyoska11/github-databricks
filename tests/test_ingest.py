@@ -67,13 +67,14 @@ def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published
         "transform_batch_items",
         "ingestion_gap_state",
         "publication_scope",
-        "batch_items",
         "pipeline_lock",
     ):
         assert table in joined
     scope = next(statement for statement in spark.statements if "publication_scope" in statement)
+    assert "CREATE VIEW IF NOT EXISTS" in scope
     assert "published_checksum IS NOT NULL" in scope
     assert "status = 'complete'" not in scope
+    assert not any(".batch_items" in statement for statement in spark.statements)
 
 
 def test_ingest_validation_failure_keeps_ledger_ineligible_and_uses_full_task_lease(

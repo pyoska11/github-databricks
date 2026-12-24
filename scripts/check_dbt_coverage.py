@@ -17,9 +17,14 @@ def main():
         node
         for node in nodes.values()
         if node.get("resource_type") == "model"
+        and node.get("package_name") == "github_activity"
         and node.get("config", {}).get("materialized") not in {"ephemeral", "disabled"}
     ]
-    data_tests = [node for node in nodes.values() if node.get("resource_type") == "test"]
+    data_tests = [
+        node
+        for node in nodes.values()
+        if node.get("resource_type") == "test" and node.get("package_name") == "github_activity"
+    ]
     unit_tests = manifest.get("unit_tests") or {
         key: node for key, node in nodes.items() if node.get("resource_type") == "unit_test"
     }
@@ -27,6 +32,23 @@ def main():
         raise SystemExit(
             "dbt coverage regression: "
             f"models={len(models)} data_tests={len(data_tests)} unit_tests={len(unit_tests)}"
+        )
+    elementary_models = [
+        node
+        for node in nodes.values()
+        if node.get("resource_type") == "model" and node.get("package_name") == "elementary"
+    ]
+    operations = [node for node in nodes.values() if node.get("resource_type") == "operation"]
+    elementary_hook_names = {
+        node.get("name") for node in operations if node.get("package_name") == "elementary"
+    }
+    if len(elementary_models) != 30 or not {
+        "elementary-on-run-start-0",
+        "elementary-on-run-end-0",
+    }.issubset(elementary_hook_names):
+        raise SystemExit(
+            "Elementary package coverage mismatch: "
+            f"models={len(elementary_models)} hooks={sorted(elementary_hook_names)}"
         )
     layers = {
         "silver": {"silver_observations", "silver_events"},
@@ -66,9 +88,9 @@ def main():
         len(commands) != 1
         or not commands[0].startswith("dbt build ")
         or "--select" in commands[0]
-        or "--exclude" in commands[0]
+        or "--exclude package:elementary" not in commands[0]
     ):
-        raise SystemExit("Expected one unfiltered native dbt build command")
+        raise SystemExit("Expected one native business build excluding Elementary package models")
     command = commands[0]
     for expected in (
         "coverage_start",
@@ -84,7 +106,8 @@ def main():
     print(
         f"dbt coverage OK: {len(models)} models, {len(data_tests)} data tests, "
         f"{len(unit_tests)} unit tests; compact bundle topology OK: 3 jobs, {len(tasks)} tasks, "
-        "1 native dbt build invocation"
+        f"1 native dbt build invocation; Elementary: {len(elementary_models)} package models, "
+        "standard start/end hooks"
     )
 
 

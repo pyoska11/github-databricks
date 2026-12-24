@@ -10,3 +10,5 @@ models:
     +persist_docs:
       relation: true
       columns: false
+  elementary:
+    +schema: elementary
