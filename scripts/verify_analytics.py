@@ -19,19 +19,34 @@ sys.path.insert(0, str(ROOT))
 from benchmarks.phase0.snapshot import query
 
 
+def bind_dashboard_parameters(statement, parameters):
+    """Bind dashboard parameter markers to their default (unbounded) selection."""
+    for parameter in parameters:
+        keyword = re.escape(parameter["keyword"])
+        if parameter.get("complexType") != "RANGE":
+            raise ValueError(f"Unsupported dashboard parameter: {parameter}")
+        statement = re.sub(rf":{keyword}\.min\b", "NULL", statement)
+        statement = re.sub(rf":{keyword}\.max\b", "NULL", statement)
+        statement = re.sub(rf":{keyword}\b", "NULL", statement)
+    return statement
+
+
 def verify_dashboard(client, dashboard_id, target):
     published = client.lakeview.get_published(dashboard_id)
     if not published.revision_create_time:
         raise RuntimeError(f"Dashboard {dashboard_id} has no published revision")
     dashboard = json.loads(client.lakeview.get(dashboard_id).serialized_dashboard)
     for dataset in dashboard["datasets"]:
-        statement = query(
+        statement = bind_dashboard_parameters(
+            "".join(dataset["queryLines"]), dataset.get("parameters", [])
+        )
+        result = query(
             client,
-            "".join(dataset["queryLines"]),
+            statement,
             catalog="github_activity",
             schema=target,
         )
-        yield {"dataset": dataset["name"], **statement}
+        yield {"dataset": dataset["name"], **result}
 
 
 def comparable_rows(rows):

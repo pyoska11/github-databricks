@@ -1,10 +1,35 @@
 import pytest
 
-from github_activity.batch import batch_id_for_run, validate_snapshot
+from github_activity.batch import (
+    batch_id_for_run,
+    drop_relation,
+    validate_candidate_owner,
+    validate_candidate_rows,
+    validate_scope_snapshot,
+    validate_snapshot,
+)
 
 
 def checksum(letter):
     return letter * 64
+
+
+def test_drop_relation_removes_stale_views_before_table_replacement():
+    statements = []
+
+    class Spark:
+        def sql(self, statement):
+            statements.append(statement)
+            if statement.startswith("DROP TABLE") and len(statements) == 1:
+                raise RuntimeError(
+                    "[DROP_COMMAND_TYPE_MISMATCH] Cannot drop a view with DROP TABLE."
+                )
+
+    drop_relation(Spark(), "github_activity.dev_candidate.batch_items")
+    assert statements == [
+        "DROP TABLE IF EXISTS github_activity.dev_candidate.batch_items",
+        "DROP VIEW IF EXISTS github_activity.dev_candidate.batch_items",
+    ]
 
 
 def test_batch_id_is_stable_for_run_id():
@@ -70,3 +95,80 @@ def test_snapshot_accepts_multiple_hours_and_published_checksum_correction():
         ("2026-12-15-07", corrected),
         ("2026-12-15-08", checksum("c")),
     ]
+
+
+def test_candidate_owner_rejects_stale_repair_after_later_prepare():
+    assert validate_candidate_owner(["batch-2"], "batch-2") == "batch-2"
+    with pytest.raises(ValueError, match="no longer belongs"):
+        validate_candidate_owner(["batch-3"], "batch-2")
+    with pytest.raises(ValueError, match="no longer belongs"):
+        validate_candidate_owner([None], "batch-2")
+
+
+def test_scope_snapshot_freezes_prior_published_scope_and_batch_items():
+    batch = [
+        {"source_hour": "2026-12-15-08", "checksum": checksum("b")},
+    ]
+    published = [
+        {"source_hour": "2026-12-15-07", "published_checksum": checksum("a")},
+        {"source_hour": "2026-12-15-08", "published_checksum": checksum("0")},
+    ]
+    candidate = [
+        {"source_hour": "2026-12-15-07", "published_checksum": checksum("a")},
+        {"source_hour": "2026-12-15-08", "published_checksum": checksum("b")},
+    ]
+    assert validate_scope_snapshot(batch, published, candidate) == {
+        "2026-12-15-07": checksum("a"),
+        "2026-12-15-08": checksum("b"),
+    }
+    stale = [
+        {"source_hour": "2026-12-15-07", "published_checksum": checksum("a")},
+        {"source_hour": "2026-12-15-08", "published_checksum": checksum("0")},
+    ]
+    with pytest.raises(ValueError, match="frozen batch snapshot"):
+        validate_scope_snapshot(batch, published, stale)
+
+
+def validation_row(**overrides):
+    row = {
+        "source_hour": "2026-12-15-08",
+        "checksum": checksum("b"),
+        "ledger_status": "complete",
+        "ledger_checksum": checksum("b"),
+        "scope_checksum": checksum("b"),
+        "leaked": 0,
+        "observations": 10,
+        "bronze_rows": 12,
+        "quarantine_rows": 2,
+        "coverage_validated": True,
+        "silver_events": 9,
+        "gold_events": 9,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_candidate_rows_accept_valid_batch_and_reject_failed_or_stale_checks():
+    assert validate_candidate_rows([validation_row()]) == [
+        {
+            "source_hour": "2026-12-15-08",
+            "observations": 10,
+            "events": 10,
+            "silver_events": 9,
+            "gold_events": 9,
+        }
+    ]
+    cases = [
+        ({"ledger_status": "running"}, "Ledger snapshot changed"),
+        ({"ledger_checksum": checksum("c")}, "Ledger snapshot changed"),
+        ({"scope_checksum": checksum("a")}, "scope does not cover"),
+        ({"leaked": 1}, "outside the candidate scope"),
+        ({"observations": 11}, "observations exceed Bronze"),
+        ({"coverage_validated": False}, "coverage does not validate"),
+        ({"gold_events": 8}, "do not reconcile"),
+    ]
+    for overrides, message in cases:
+        with pytest.raises(ValueError, match=message):
+            validate_candidate_rows([validation_row(**overrides)])
+    with pytest.raises(ValueError, match="no candidate rows"):
+        validate_candidate_rows([])

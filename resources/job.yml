@@ -25,22 +25,8 @@ resources:
         - name: force_recheck
           default: "false"
       tasks:
-        - task_key: schedule_guard
-          environment_key: ingestion
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 120
-          notebook_task:
-            notebook_path: ../notebooks/schedule_guard.py
-            base_parameters:
-              job_id: "{{job.id}}"
-              trigger_type: "{{job.trigger.type}}"
-              threshold: "3"
-              dry_run: "false"
         - task_key: ingest
           environment_key: ingestion
-          depends_on:
-            - task_key: schedule_guard
           disable_auto_optimization: true
           max_retries: 0
           timeout_seconds: 1200
@@ -58,19 +44,9 @@ resources:
               publication_lag_minutes: ${var.archive_publication_lag_minutes}
               scheduled_time: "{{job.trigger.time.iso_datetime}}"
               force_recheck: "{{job.parameters.force_recheck}}"
-        - task_key: bronze_validation
-          depends_on:
-            - task_key: ingest
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 180
-          notebook_task:
-            notebook_path: ../notebooks/validate_bronze.py
-            base_parameters:
-              catalog: ${var.catalog}
-              schema: ${bundle.target}
-              run_id: "{{job.run_id}}"
               validation_fixture: "{{job.parameters.validation_fixture}}"
+              job_id: "{{job.id}}"
+              trigger_type: "{{job.trigger.type}}"
 
     github_activity_transform:
       name: GitHub Activity Transform - ${bundle.target}
@@ -96,26 +72,9 @@ resources:
       parameters:
         - name: validation_fixture
           default: ""
-        - name: retention_mode
-          default: preview
-        - name: max_retire_hours
-          default: "100"
       tasks:
-        - task_key: schedule_guard
-          environment_key: ingestion
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 120
-          notebook_task:
-            notebook_path: ../notebooks/schedule_guard.py
-            base_parameters:
-              job_id: "{{job.id}}"
-              trigger_type: "{{job.trigger.type}}"
-              threshold: "3"
-              dry_run: "false"
         - task_key: prepare_batch
-          depends_on:
-            - task_key: schedule_guard
+          environment_key: ingestion
           disable_auto_optimization: true
           max_retries: 0
           timeout_seconds: 300
@@ -125,6 +84,8 @@ resources:
               catalog: ${var.catalog}
               schema: ${bundle.target}
               run_id: "{{job.run_id}}"
+              job_id: "{{job.id}}"
+              trigger_type: "{{job.trigger.type}}"
         - task_key: transform_gate
           depends_on:
             - task_key: prepare_batch
@@ -132,13 +93,13 @@ resources:
             op: EQUAL_TO
             left: "{{tasks.prepare_batch.values.has_work}}"
             right: "true"
-        # Generated build_* and cross-model validation tasks derive from the dbt manifest.
-        # Regenerate with `uv run --no-sync python scripts/generate_job_tasks.py` after dbt changes.
-        # BEGIN GENERATED DBT TASKS
-        - task_key: build_mart_data_coverage
+        - task_key: dbt_build
+          depends_on:
+            - task_key: transform_gate
+              outcome: "true"
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 540
+          timeout_seconds: 900
           environment_key: dbt
           dbt_task:
             source: WORKSPACE
@@ -147,194 +108,13 @@ resources:
             catalog: ${var.catalog}
             schema: ${var.candidate_schema}
             commands:
-            - dbt build --select mart_data_coverage test_name:not_null_mart_data_coverage_source_hour test_name:unique_mart_data_coverage_source_hour --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: transform_gate
-            outcome: 'true'
-        - task_key: build_silver_observations
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select silver_observations path:tests/coverage_reconciles.sql path:tests/incremental_matches_bronze.sql path:tests/unique_silver_observations.sql --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: transform_gate
-            outcome: 'true'
-        - task_key: build_mart_pipeline_health
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select mart_pipeline_health path:tests/pipeline_health_valid.sql --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_mart_data_coverage
-        - task_key: build_silver_events
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select silver_events test_name:accepted_values_silver_events_event_type__WatchEvent__ForkEvent__PullRequestEvent__IssuesEvent test_name:not_null_silver_events_event_id test_name:not_null_silver_events_event_time test_name:not_null_silver_events_repo_id test_name:unique_silver_events_event_id --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_silver_observations
-        - task_key: build_dim_repository
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select dim_repository test_name:not_null_dim_repository_repo_id test_name:unique_dim_repository_repo_id --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_silver_events
-        - task_key: build_fact_repo_activity_hourly
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select fact_repo_activity_hourly path:tests/nonnegative_metrics.sql path:tests/unique_hourly_repo_hour.sql test_name:not_null_fact_repo_activity_hourly_repo_id test_name:not_null_fact_repo_activity_hourly_source_hour --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_silver_events
-        - task_key: build_mart_event_type_hourly
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select mart_event_type_hourly path:tests/unique_event_type_hour.sql test_name:not_null_mart_event_type_hourly_event_type test_name:not_null_mart_event_type_hourly_events test_name:not_null_mart_event_type_hourly_source_hour --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_silver_events
-        - task_key: build_fact_repo_activity_daily
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select fact_repo_activity_daily path:tests/unique_daily_repo_day.sql test_name:not_null_fact_repo_activity_daily_day_utc test_name:not_null_fact_repo_activity_daily_repo_id --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_fact_repo_activity_hourly
-        - task_key: build_mart_repo_trending
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select mart_repo_trending test_name:not_null_mart_repo_trending_repo_id test_name:unique_mart_repo_trending_repo_id --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_dim_repository
-          - task_key: build_fact_repo_activity_hourly
-          - task_key: build_mart_data_coverage
-        - task_key: build_mart_pr_issue_activity
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt build --select mart_pr_issue_activity path:tests/unique_pr_issue_repo_day.sql test_name:not_null_mart_pr_issue_activity_day_utc test_name:not_null_mart_pr_issue_activity_repo_id --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_dim_repository
-          - task_key: build_fact_repo_activity_daily
-        - task_key: cross_model_validation
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${var.candidate_schema}
-            commands:
-            - dbt test --select path:tests/hourly_repository_relationships.sql path:tests/reconcile_daily.sql path:tests/reconcile_hourly.sql --indirect-selection cautious --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
-          depends_on:
-          - task_key: build_dim_repository
-          - task_key: build_fact_repo_activity_daily
-          - task_key: transform_gate
-            outcome: 'true'
-        # END GENERATED DBT TASKS
-        - task_key: validate_candidate
-          depends_on:
-            # BEGIN GENERATED VALIDATION DEPENDENCIES
-            - task_key: build_mart_event_type_hourly
-            - task_key: build_mart_pipeline_health
-            - task_key: build_mart_pr_issue_activity
-            - task_key: build_mart_repo_trending
-            - task_key: cross_model_validation
-            # END GENERATED VALIDATION DEPENDENCIES
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 600
-          notebook_task:
-            notebook_path: ../notebooks/validate_candidate.py
-            base_parameters:
-              catalog: ${var.catalog}
-              schema: ${bundle.target}
-              batch_id: "{{tasks.prepare_batch.values.batch_id}}"
-              run_id: "{{job.run_id}}"
-              validation_fixture: "{{job.parameters.validation_fixture}}"
+              - dbt build --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}","batch_id":"{{tasks.prepare_batch.values.batch_id}}","validation_fixture":"{{job.parameters.validation_fixture}}"}'
         - task_key: publish
           depends_on:
-            - task_key: validate_candidate
+            - task_key: dbt_build
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 360
+          timeout_seconds: 480
           notebook_task:
             notebook_path: ../notebooks/publish.py
             base_parameters:
@@ -342,27 +122,25 @@ resources:
               schema: ${bundle.target}
               batch_id: "{{tasks.prepare_batch.values.batch_id}}"
               run_id: "{{job.run_id}}"
-        - task_key: refresh_published_models
-          depends_on:
-            - task_key: publish
-          disable_auto_optimization: true
-          max_retries: 0
-          timeout_seconds: 540
-          environment_key: dbt
-          dbt_task:
-            source: WORKSPACE
-            project_directory: ../dbt
-            warehouse_id: ${var.warehouse_id}
-            catalog: ${var.catalog}
-            schema: ${bundle.target}
-            commands:
-              - dbt run --exclude silver_observations --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}"}'
+
+    github_activity_maintenance:
+      name: GitHub Activity Maintenance - ${bundle.target}
+      max_concurrent_runs: 1
+      timeout_seconds: 900
+      schedule:
+        quartz_cron_expression: ${var.schedule_cron_maintenance}
+        timezone_id: UTC
+        pause_status: ${var.schedule_state_maintenance}
+      parameters:
+        - name: retention_mode
+          default: preview
+        - name: max_retire_hours
+          default: "200"
+      tasks:
         - task_key: retention
-          depends_on:
-            - task_key: publish
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 300
+          timeout_seconds: 600
           notebook_task:
             notebook_path: ../notebooks/retain.py
             base_parameters:
@@ -370,3 +148,4 @@ resources:
               schema: ${bundle.target}
               retention_mode: "{{job.parameters.retention_mode}}"
               max_retire_hours: "{{job.parameters.max_retire_hours}}"
+              run_id: "{{job.run_id}}"

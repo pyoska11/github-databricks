@@ -39,6 +39,10 @@ variables:
     default: "0 15 0,4,8,12,16,20 * * ?"
   schedule_state_transform:
     default: PAUSED
+  schedule_cron_maintenance:
+    default: "0 30 2 * * ?"
+  schedule_state_maintenance:
+    default: PAUSED
 
 targets:
   dev:
@@ -46,9 +50,11 @@ targets:
     variables:
       candidate_schema: dev_candidate
       schedule_cron_ingest: "0 50 * * * ?"
-      schedule_state_ingest: UNPAUSED
+      schedule_state_ingest: PAUSED
       schedule_cron_transform: "0 15 0,4,8,12,16,20 * * ?"
-      schedule_state_transform: UNPAUSED
+      schedule_state_transform: PAUSED
+      schedule_cron_maintenance: "0 30 2 * * ?"
+      schedule_state_maintenance: PAUSED
   prod:
     mode: production
     variables:
@@ -57,5 +63,7 @@ targets:
       schedule_state_ingest: PAUSED
       schedule_cron_transform: "0 15 0,4,8,12,16,20 * * ?"
       schedule_state_transform: PAUSED
+      schedule_cron_maintenance: "0 30 2 * * ?"
+      schedule_state_maintenance: PAUSED
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

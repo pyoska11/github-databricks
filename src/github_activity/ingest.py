@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from github_activity.archive import archive_url, download, error_category, session
+from github_activity.lock import initialize_lock, pipeline_lock
 
 SOURCE = "opendigger"
 EVENT_TYPES = ("WatchEvent", "ForkEvent", "PullRequestEvent", "IssuesEvent")
@@ -101,12 +102,14 @@ def initialize(spark, target):
         ) USING DELTA
     """)
     # Published analytics resolve visibility from the atomic ledger publication state.
+    initialize_lock(spark, target)
+    # Published analytics always expose the last successfully published checksum,
+    # even while a newer archive is pending or a correction fails.
     spark.sql(f"""
         CREATE OR REPLACE VIEW {target}.publication_scope AS
         SELECT source, source_hour, published_checksum
         FROM {target}.ingestion_ledger
-        WHERE source = 'opendigger' AND status = 'complete'
-          AND published_checksum IS NOT NULL
+        WHERE source = 'opendigger' AND published_checksum IS NOT NULL
     """)
     # Candidate builds use the candidate schema views instead of this empty placeholder.
     spark.sql(f"""
@@ -128,7 +131,7 @@ def scheduled_hour_needs_attempt(spark, target, hour, now):
     ).first()
     if row is None:
         return True
-    if row.status == "complete" and row.checksum == row.published_checksum:
+    if row.status == "complete" and row.checksum is not None:
         return False
     return row.next_attempt_at is None or row.next_attempt_at.replace(tzinfo=UTC) <= now
 
@@ -316,9 +319,7 @@ def discover(
             FROM {target}.ingestion_ledger
             WHERE source = :source AND source_hour <= :last_finalized
               AND (
-                    (status = 'complete' AND checksum IS NOT NULL
-                     AND NOT (checksum <=> published_checksum))
-                    OR (status IN ('pending', 'failed')
+                    (status IN ('pending', 'failed')
                         AND (next_attempt_at IS NULL OR next_attempt_at <= current_timestamp()))
                     OR (status = 'running'
                         AND updated_at < current_timestamp() - INTERVAL 60 MINUTES
@@ -465,20 +466,21 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
                 archive = download(client, hour, volume)
         except Exception as error:  # noqa: BLE001 - classify upstream and transport failures
             category = error_category(error)
-            spark.sql(
-                f"""
-                UPDATE {target}.ingestion_ledger
-                SET error_category = :category, error_message = :message,
-                    updated_at = current_timestamp()
-                WHERE source = :source AND source_hour = :hour
-                """,
-                args={
-                    "source": SOURCE,
-                    "hour": hour,
-                    "category": category,
-                    "message": str(error)[:1000],
-                },
-            )
+            with pipeline_lock(spark, target, f"ingest-recheck-{hour}"):
+                spark.sql(
+                    f"""
+                    UPDATE {target}.ingestion_ledger
+                    SET error_category = :category, error_message = :message,
+                        updated_at = current_timestamp()
+                    WHERE source = :source AND source_hour = :hour
+                    """,
+                    args={
+                        "source": SOURCE,
+                        "hour": hour,
+                        "category": category,
+                        "message": str(error)[:1000],
+                    },
+                )
             return {
                 "source_hour": hour,
                 "status": "complete",
@@ -502,22 +504,7 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
             published_recheck=True,
         )
 
-    keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
-    spark.sql(
-        f"""
-        MERGE INTO {target}.ingestion_ledger AS ledger
-        USING (SELECT :source AS source, :hour AS source_hour) AS input
-        ON ledger.source = input.source AND ledger.source_hour = input.source_hour
-        WHEN MATCHED THEN UPDATE SET status = 'running', attempts = ledger.attempts + 1,
-            run_id = :run_id, started_at = current_timestamp(), updated_at = current_timestamp(),
-            error_category = NULL, error_message = NULL, duration_seconds = NULL,
-            completed_at = NULL, next_attempt_at = NULL
-        WHEN NOT MATCHED THEN INSERT
-            (source, source_hour, url, status, attempts, run_id, started_at, updated_at)
-        VALUES (:source, :hour, :url, 'running', 1, :run_id, current_timestamp(), current_timestamp())
-    """,
-        args=keys,
-    )
+    _start_attempt(spark, target, hour, run_id)
     started = time.monotonic()
     volume = Path("/Volumes") / target.replace(".", "/") / "archives"
     try:
@@ -525,28 +512,7 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False):
             archive = download(client, hour, volume)
         return _write_and_complete(spark, target, hour, archive, started)
     except Exception as error:
-        category = error_category(error)
-        spark.sql(
-            f"""
-            UPDATE {target}.ingestion_ledger
-            SET status = :status, error_category = :category, error_message = :message,
-                duration_seconds = :duration, updated_at = current_timestamp(),
-                next_attempt_at = timestampadd(SECOND,
-                    CAST(LEAST(3600, GREATEST(
-                        CASE WHEN :category = 'rate_limited' THEN 1800 ELSE 300 END,
-                        300 * POW(2, LEAST(attempts - 1, 4))
-                    )) AS INT), current_timestamp())
-            WHERE source = :source AND source_hour = :hour
-        """,
-            args={
-                "source": SOURCE,
-                "hour": hour,
-                "category": category,
-                "message": str(error)[:1000],
-                "status": "pending" if category == "not_published" else "failed",
-                "duration": time.monotonic() - started,
-            },
-        )
+        category = _record_failure(spark, target, hour, error, started)
         if category == "not_published":
             return {"source_hour": hour, "status": "pending"}
         raise
@@ -561,27 +527,41 @@ def _record_downloaded_archive(
     replay=False,
     published_recheck=False,
 ):
-    keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
-    spark.sql(
-        f"""
-        MERGE INTO {target}.ingestion_ledger AS ledger
-        USING (SELECT :source AS source, :hour AS source_hour) AS input
-        ON ledger.source = input.source AND ledger.source_hour = input.source_hour
-        WHEN MATCHED THEN UPDATE SET status = 'running', attempts = ledger.attempts + 1,
-            run_id = :run_id, started_at = current_timestamp(), updated_at = current_timestamp(),
-            error_category = NULL, error_message = NULL, duration_seconds = NULL,
-            completed_at = NULL, next_attempt_at = NULL
-        WHEN NOT MATCHED THEN INSERT
-            (source, source_hour, url, status, attempts, run_id, started_at, updated_at)
-        VALUES (:source, :hour, :url, 'running', 1, :run_id, current_timestamp(), current_timestamp())
-    """,
-        args=keys,
-    )
+    _start_attempt(spark, target, hour, run_id)
     started = time.monotonic()
     try:
         result = _write_and_complete(spark, target, hour, archive, started)
     except Exception as error:
-        category = error_category(error)
+        _record_failure(spark, target, hour, error, started)
+        raise
+    if published_recheck:
+        result["recheck"] = "corrected"
+    return result
+
+
+def _start_attempt(spark, target, hour, run_id):
+    keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
+    with pipeline_lock(spark, target, f"ingest-start-{hour}"):
+        spark.sql(
+            f"""
+            MERGE INTO {target}.ingestion_ledger AS ledger
+            USING (SELECT :source AS source, :hour AS source_hour) AS input
+            ON ledger.source = input.source AND ledger.source_hour = input.source_hour
+            WHEN MATCHED THEN UPDATE SET status = 'running', attempts = ledger.attempts + 1,
+                run_id = :run_id, started_at = current_timestamp(), updated_at = current_timestamp(),
+                error_category = NULL, error_message = NULL, duration_seconds = NULL,
+                completed_at = NULL, next_attempt_at = NULL
+            WHEN NOT MATCHED THEN INSERT
+                (source, source_hour, url, status, attempts, run_id, started_at, updated_at)
+            VALUES (:source, :hour, :url, 'running', 1, :run_id, current_timestamp(), current_timestamp())
+        """,
+            args=keys,
+        )
+
+
+def _record_failure(spark, target, hour, error, started):
+    category = error_category(error)
+    with pipeline_lock(spark, target, f"ingest-failure-{hour}"):
         spark.sql(
             f"""
             UPDATE {target}.ingestion_ledger
@@ -603,41 +583,103 @@ def _record_downloaded_archive(
                 "duration": time.monotonic() - started,
             },
         )
-        raise
-    if published_recheck:
-        result["recheck"] = "corrected"
-    return result
+    return category
 
 
 def _write_and_complete(spark, target, hour, archive, started):
-    distribution, rows, quarantined = write_bronze(spark, target, hour, archive)
-    spark.sql(
-        f"""
-        UPDATE {target}.ingestion_ledger
-        SET status = 'complete', checksum = :checksum, archive_path = :path,
-            compressed_bytes = :bytes, source_rows = :source_rows, bronze_rows = :bronze_rows,
-            quarantine_rows = :quarantined, event_counts = from_json(:counts, 'MAP<STRING, BIGINT>'),
-            completed_at = current_timestamp(), updated_at = current_timestamp(),
-            duration_seconds = :duration, next_attempt_at = NULL
-        WHERE source = :source AND source_hour = :hour
-    """,
-        args={
-            "source": SOURCE,
-            "hour": hour,
-            "checksum": archive.checksum,
-            "path": str(archive.path),
-            "bytes": archive.bytes,
-            "source_rows": archive.event_count,
-            "bronze_rows": rows,
-            "quarantined": quarantined,
-            "counts": json.dumps(distribution),
-            "duration": time.monotonic() - started,
-        },
-    )
+    with pipeline_lock(spark, target, f"ingest-complete-{hour}"):
+        distribution, rows, quarantined = write_bronze(spark, target, hour, archive)
+        spark.sql(
+            f"""
+            UPDATE {target}.ingestion_ledger
+            SET status = 'complete', checksum = :checksum, archive_path = :path,
+                compressed_bytes = :bytes, source_rows = :source_rows, bronze_rows = :bronze_rows,
+                quarantine_rows = :quarantined, event_counts = from_json(:counts, 'MAP<STRING, BIGINT>'),
+                completed_at = current_timestamp(), updated_at = current_timestamp(),
+                duration_seconds = :duration, next_attempt_at = NULL
+            WHERE source = :source AND source_hour = :hour
+        """,
+            args={
+                "source": SOURCE,
+                "hour": hour,
+                "checksum": archive.checksum,
+                "path": str(archive.path),
+                "bytes": archive.bytes,
+                "source_rows": archive.event_count,
+                "bronze_rows": rows,
+                "quarantined": quarantined,
+                "counts": json.dumps(distribution),
+                "duration": time.monotonic() - started,
+            },
+        )
     return {
         "source_hour": hour,
         "status": "complete",
         "checksum": archive.checksum,
         "bronze_rows": rows,
         "quarantine_rows": quarantined,
+    }
+
+
+def validate_ingested(spark, target, selected_hours, fixture=""):
+    """Inline Bronze/source reconciliation replacing the former Bronze task."""
+    if fixture not in {"", "fail"}:
+        raise ValueError("validation_fixture must be empty or fail")
+    if fixture == "fail" and not target.endswith(".dev"):
+        raise ValueError("The controlled validation fixture is restricted to the dev schema")
+    validated = []
+    pending = []
+    process_required = False
+    for hour in selected_hours:
+        row = spark.sql(
+            f"""
+            SELECT source_hour, checksum, status, bronze_rows, quarantine_rows, archive_path,
+                   published_checksum
+            FROM {target}.ingestion_ledger
+            WHERE source = 'opendigger' AND source_hour = :hour LIMIT 1
+            """,
+            args={"hour": hour},
+        ).first()
+        if row is None:
+            continue
+        if row.status == "pending":
+            pending.append(row.source_hour)
+            continue
+        if row.status != "complete" or not row.checksum or not row.archive_path:
+            raise ValueError(f"Ingestion ledger is not complete for {row.source_hour}")
+        actual = spark.sql(
+            f"""
+            SELECT count(*) AS bronze_rows,
+                   count_if(quarantine_reason IS NOT NULL) AS quarantine_rows
+            FROM {target}.bronze
+            WHERE source = 'opendigger' AND source_hour = :hour AND checksum = :checksum
+            """,
+            args={"hour": row.source_hour, "checksum": row.checksum},
+        ).first()
+        if (actual.bronze_rows, actual.quarantine_rows) != (
+            row.bronze_rows,
+            row.quarantine_rows,
+        ):
+            raise ValueError(f"Bronze counts do not reconcile for {row.source_hour}")
+        validated.append(row.source_hour)
+        process_required = process_required or row.checksum != row.published_checksum
+    pending_corrections = (
+        spark.sql(
+            f"""
+            SELECT count(*) AS n FROM {target}.ingestion_ledger
+            WHERE source = 'opendigger' AND status = 'complete' AND checksum IS NOT NULL
+              AND NOT (checksum <=> published_checksum)
+            """
+        )
+        .first()
+        .n
+    )
+    process_required = process_required or pending_corrections > 0
+    if fixture == "fail":
+        raise ValueError("Controlled ingestion validation failure fixture")
+    return {
+        "validated_hours": validated,
+        "pending_hours": pending,
+        "pending_corrections": pending_corrections,
+        "process_required": process_required,
     }

@@ -2,6 +2,8 @@ name: github_activity
 version: "1.0.0"
 config-version: 2
 profile: github_activity
+on-run-start:
+  - "{{ assert_candidate_batch() }}"
 models:
   github_activity:
     +materialized: view

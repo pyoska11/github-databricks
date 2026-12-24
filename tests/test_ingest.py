@@ -1,10 +1,17 @@
+from contextlib import nullcontext as null_lock
 from types import SimpleNamespace
 
 import pytest
 import requests
 
+from github_activity import ingest as ingest_module
 from github_activity.archive import Archive
-from github_activity.ingest import ingest, initialize
+from github_activity.ingest import ingest, initialize, validate_ingested
+
+
+@pytest.fixture(autouse=True)
+def bypass_delta_lock(monkeypatch):
+    monkeypatch.setattr(ingest_module, "pipeline_lock", lambda *args, **kwargs: null_lock())
 
 
 class Result:
@@ -50,16 +57,23 @@ def test_initialize_adds_backoff_column_only_when_missing():
     ]
 
 
-def test_initialize_keeps_existing_ledger_schema_and_creates_batch_views():
+def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published_scope():
     spark = Spark(["source", "source_hour", "status", "next_attempt_at"])
     initialize(spark, "github_activity.dev")
     joined = "\n".join(spark.statements)
     assert not any("ALTER TABLE" in statement for statement in spark.statements)
-    assert "transform_batches" in joined
-    assert "transform_batch_items" in joined
-    assert "ingestion_gap_state" in joined
-    assert "publication_scope" in joined
-    assert "batch_items" in joined
+    for table in (
+        "transform_batches",
+        "transform_batch_items",
+        "ingestion_gap_state",
+        "publication_scope",
+        "batch_items",
+        "pipeline_lock",
+    ):
+        assert table in joined
+    scope = next(statement for statement in spark.statements if "publication_scope" in statement)
+    assert "published_checksum IS NOT NULL" in scope
+    assert "status = 'complete'" not in scope
 
 
 class Session:
@@ -162,5 +176,82 @@ def test_force_recheck_unavailable_archive_is_not_marked_ingested(monkeypatch, t
         "recheck": "unavailable",
         "error_category": "not_published",
     }
-    updates = [statement for statement in spark.statements if "UPDATE" in statement]
+    updates = [
+        statement
+        for statement in spark.statements
+        if "UPDATE" in statement and "ingestion_ledger" in statement
+    ]
     assert len(updates) == 1 and "error_category" in updates[0]
+
+
+class ValidationSpark:
+    def __init__(self, ledger_row, bronze_row, pending_corrections=0):
+        self.ledger_row = ledger_row
+        self.bronze_row = bronze_row
+        self.pending_corrections = pending_corrections
+
+    def sql(self, statement, args=None):
+        if "FROM github_activity.dev.ingestion_ledger" in statement and "bronze_rows" in statement:
+            return Result([self.ledger_row])
+        if "FROM github_activity.dev.bronze" in statement:
+            return Result([self.bronze_row])
+        if "pending_corrections" in statement or "count(*) AS n" in statement:
+            return Result([SimpleNamespace(n=self.pending_corrections)])
+        raise AssertionError(statement)
+
+
+def ledger_row(**overrides):
+    row = {
+        "source_hour": "2026-12-15-08",
+        "checksum": "b" * 64,
+        "status": "complete",
+        "bronze_rows": 12,
+        "quarantine_rows": 2,
+        "archive_path": "/Volumes/github_activity/dev/archives/2026-12-15-08-x.json.gz",
+        "published_checksum": "a" * 64,
+    }
+    row.update(overrides)
+    return SimpleNamespace(**row)
+
+
+def test_inline_bronze_validation_reconciles_pending_and_corrections():
+    spark = ValidationSpark(
+        ledger_row(),
+        SimpleNamespace(bronze_rows=12, quarantine_rows=2),
+        pending_corrections=1,
+    )
+    result = validate_ingested(spark, "github_activity.dev", ["2026-12-15-08"])
+    assert result == {
+        "validated_hours": ["2026-12-15-08"],
+        "pending_hours": [],
+        "pending_corrections": 1,
+        "process_required": True,
+    }
+    pending = ValidationSpark(
+        ledger_row(status="pending", checksum=None, archive_path=None),
+        SimpleNamespace(bronze_rows=0, quarantine_rows=0),
+        pending_corrections=0,
+    )
+    assert validate_ingested(pending, "github_activity.dev", ["2026-12-15-08"]) == {
+        "validated_hours": [],
+        "pending_hours": ["2026-12-15-08"],
+        "pending_corrections": 0,
+        "process_required": False,
+    }
+
+
+def test_inline_bronze_validation_fails_closed_on_count_mismatch_and_fixture():
+    spark = ValidationSpark(
+        ledger_row(),
+        SimpleNamespace(bronze_rows=11, quarantine_rows=2),
+    )
+    with pytest.raises(ValueError, match="do not reconcile"):
+        validate_ingested(spark, "github_activity.dev", ["2026-12-15-08"])
+    good = ValidationSpark(
+        ledger_row(),
+        SimpleNamespace(bronze_rows=12, quarantine_rows=2),
+    )
+    with pytest.raises(ValueError, match="Controlled ingestion validation failure"):
+        validate_ingested(good, "github_activity.dev", ["2026-12-15-08"], fixture="fail")
+    with pytest.raises(ValueError, match="restricted to the dev schema"):
+        validate_ingested(good, "github_activity.prod", ["2026-12-15-08"], fixture="fail")

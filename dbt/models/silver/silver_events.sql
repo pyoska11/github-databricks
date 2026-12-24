@@ -10,3 +10,9 @@ inner join {{ source('publication', 'publication_scope') }} as scope
 qualify row_number() over (
     partition by observations.event_id order by observations.source_hour
 ) = 1
+{% if var('validation_fixture', '') == 'fail' and var('source_schema', '') == 'dev' %}
+union all
+select source_hour, checksum, event_id, event_type, event_time, repo_id, repo_name,
+       action, merged
+from {{ target.schema }}.controlled_failure_missing_table
+{% endif %}

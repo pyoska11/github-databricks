@@ -3,7 +3,7 @@ github_activity:
   outputs:
     dev:
       type: databricks
-      method: oauth
+      auth_type: oauth
       host: "{{ env_var('DATABRICKS_HOST') }}"
       http_path: /sql/1.0/warehouses/956f28a1a104215e
       catalog: github_activity

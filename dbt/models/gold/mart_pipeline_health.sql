@@ -10,7 +10,10 @@ select
     count_if(ingestion_status = 'missing') as missing_hours,
     count_if(ingestion_status = 'pending') as pending_hours,
     count_if(ingestion_status = 'failed') as failed_hours,
-    count_if(ingestion_status = 'complete' and not validated) as awaiting_publication_hours,
+    count_if(
+        ingestion_status = 'complete' and ingestion_checksum is not null
+        and not (ingestion_checksum <=> published_checksum)
+    ) as awaiting_publication_hours,
     count_if(not validated) as backlog_hours,
     round(try_divide(count_if(validated), count(*)), 4) as availability,
     sum(case when validated then source_rows else 0 end) as published_source_events,

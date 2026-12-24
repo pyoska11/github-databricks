@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.cwd().parent / "src"))
 
+from github_activity.guard import enforce_schedule_guard
 from github_activity.ingest import (
     advance_gap_cursor,
     coverage_summary,
@@ -16,6 +17,7 @@ from github_activity.ingest import (
     initialize,
     namespace,
     scheduled_archive_hour,
+    validate_ingested,
 )
 
 for name, default in {
@@ -30,11 +32,21 @@ for name, default in {
     "scheduled_time": "",
     "run_id": "",
     "force_recheck": "false",
+    "validation_fixture": "",
+    "job_id": "",
+    "trigger_type": "",
 }.items():
     dbutils.widgets.text(name, default)
 
 target = namespace(dbutils.widgets.get("catalog"), dbutils.widgets.get("schema"))
 spark.conf.set("spark.sql.session.timeZone", "UTC")
+guard = enforce_schedule_guard(
+    dbutils,
+    spark,
+    job_id=dbutils.widgets.get("job_id"),
+    trigger_type=dbutils.widgets.get("trigger_type"),
+    threshold=3,
+)
 initialize(spark, target)
 now = datetime.now(UTC)
 scheduled_time = dbutils.widgets.get("scheduled_time")
@@ -72,7 +84,18 @@ results = [
     )
     for hour in hours
 ]
-advance_gap_cursor(spark, target, dbutils.widgets.get("start_hour"), latest_finalized)
+validation = validate_ingested(
+    spark,
+    target,
+    hours,
+    fixture=dbutils.widgets.get("validation_fixture"),
+)
+advance_gap_cursor(
+    spark,
+    target,
+    dbutils.widgets.get("start_hour"),
+    latest_finalized,
+)
 after = coverage_summary(
     spark,
     target,
@@ -102,6 +125,8 @@ summary = {
     "coverage": after,
     "coverage_before": before,
     "results": results,
+    "validation": validation,
+    "schedule_guard": guard,
 }
 dbutils.jobs.taskValues.set(key="selected_hours", value=json.dumps(hours))
 dbutils.jobs.taskValues.set(
@@ -111,4 +136,7 @@ dbutils.jobs.taskValues.set(key="expected_hour", value=expected_hour)
 dbutils.jobs.taskValues.set(key="actual_hours", value=json.dumps(hours))
 dbutils.jobs.taskValues.set(key="backlog_hours", value=str(after["backlog_hours"]))
 dbutils.jobs.taskValues.set(key="availability", value=str(after["availability"]))
+dbutils.jobs.taskValues.set(
+    key="process_required", value=str(validation["process_required"]).lower()
+)
 dbutils.notebook.exit(json.dumps(summary))
