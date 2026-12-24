@@ -46,7 +46,7 @@ The archive manifest, compressed byte count, SHA-256, gzip integrity, and event 
 
 ## Lakeflow orchestration
 
-The bundle defines **3 non-overlapping Lakeflow jobs with 6 native tasks total**, each with `max_concurrent_runs=1`. All schedules are currently `PAUSED` in the bundle and in the dev workspace to avoid unapproved Free Edition charges; production remains paused as well.
+The bundle defines **3 non-overlapping Lakeflow jobs with 6 native tasks total**, each with `max_concurrent_runs=1`. Bundle schedule defaults are `PAUSED`. During the bounded dev soak, only hourly ingest and four-hourly transform are temporarily `UNPAUSED`; maintenance and production stay paused.
 
 - **Ingest** (`841207157706783`, job name `GitHub Activity Ingest - dev`) runs on `0 50 * * * ?` UTC when unpaused. Its single task `ingest` combines the inline schedule guard, one-archive download/Bronze write, validation reconciliation, and ledger/checkpoint update. The guard pauses periodic schedules after three consecutive definitive failures while manual/repair runs bypass it. No separate `schedule_guard` or `bronze_validation` tasks remain.
 - **Transform** (`201524833587084`, job name `GitHub Activity Transform - dev`) runs on `0 15 0,4,8,12,16,20 * * ?` UTC when unpaused. Its 4 native tasks are `prepare_batch → transform_gate → dbt_build → publish`:
@@ -114,6 +114,14 @@ The native dbt task Output retains model and test names, timings, skips, and the
 
 ![Native dbt task Output showing a failed uniqueness test and skipped dependents](docs/screenshots/dbt-output-failure.png)
 
+### Elementary OSS observability POC
+
+Elementary OSS was tested in an isolated dev schema without changing the production dbt project or its 3-job/6-task workflow. The compatible pins were `dbt-core==1.11.11`, `dbt-databricks==1.13.1`, `elementary-data[dbt1-databricks]==0.26.2`, and dbt package `elementary-data/elementary==0.26.1` on Python 3.12. The dbt Hub did not yet list package 0.26.2; `edr` 0.26.2 confirmed compatibility with package 0.26.1.
+
+The isolated hook captured all three statuses: a passing build showed 3/3 tests passed; a controlled failure showed 1 pass, 1 fail, and 1 skipped dependent test. The stock report rendered these results and lineage/history navigation in the browser. The failure and success captures are [elementary-failure.png](docs/screenshots/elementary-failure.png) and [elementary-success.png](docs/screenshots/elementary-success.png).
+
+`displayHTML` accepted the 4.8 MB report in a Databricks serverless notebook, but its visible iframe stayed blank. For now the useful OSS access path is on-demand `edr report --select invocation_id:<id>` and opening the generated local HTML. No package, job, schedule, production resource, or Olist resource was changed. The POC measured hook and report overhead; see the implementation report for query counts and billing limits.
+
 ## Measured results and limitations
 
 - **Compact successful run** `15082858367983` (2026-12-24, hour `2026-12-23-23` plus `-22`) completed in **227.475s wall** with 4 tasks and cumulative task setup **6s**, execution **218s**. `prepare_batch` 58.6s wall (setup 2s, exec 56s); `transform_gate` 0.9s; `dbt_build` 71.2s wall (setup 1s, exec 70s; dbt phase 38.88s) with **PASS=50 WARN=0 ERROR=0 SKIP=0 TOTAL=50** (10 models, 34 data tests, 5 unit tests); `publish` 95.3s wall (setup 3s, exec 92s), reconciled 310,603 + 300,787 events and published hours `2026-12-23-22` and `-23`. Warehouse query history inside the dbt task window shows 87 warehouse queries (all dbt) with 81.463s summed execution and 99.439s summed total duration.
@@ -123,6 +131,7 @@ The native dbt task Output retains model and test names, timings, skips, and the
 - **Overlap and locking**: scheduled ingest run `707265502034855` started at 02:50:05 UTC while compact transform `15082858367983` was running and completed hour `2026-12-24-00` at 02:51:50. The transform publish still published only its validated frozen hours `22/23`; `pipeline_lock` was free after all runs and candidate ownership stayed explicit.
 - **Maintenance preview**: run `412610292336161`, task `452605867948603` succeeded (14.4s wall, setup 3s, exec 10s) with `{"mode":"preview","max_retire_hours":200,"eligible_hours":[],"eligible_bronze_rows":0,"retired_hours":[],"skipped_hours":[]}`. Local retention tests cover preview/apply, active-batch exclusion, exact archive deletion, and resumability.
 - **Current dev state**: 20 published hours (`2026-12-15-07` through `2026-12-24-00` in `publication_scope`), 5 genuine pending source-404 hours (`2026-12-22-11`, `-17`, `-23`, `2026-12-23-05`, `-16`), 186 missing hours, 0 failed, 0 awaiting publication, 191 backlog, availability 0.0948, 16,680,916 published source events, latest published hour `2026-12-24T00:00Z`, publication lag 1 hour, latest ingestion 72.87s from run `707265502034855`. The 20 published hours include the validated hour `2026-12-24-00`; the pending hours remain visibly missing/unpublished.
+- The first scheduled tick of the bounded soak was ingest run `1039471414972979` at 13:50 UTC. It succeeded for expected hour `2026-12-24-11`, retained 310,913 Bronze rows with 14 quarantined, and reported 20 published hours plus 6 complete hours awaiting the next transform (backlog 201, availability 0.0905). The 24-tick soak is still in progress; no sustained-cadence or POC DBU claim is made.
 
 ### Benchmark comparison
 
@@ -131,7 +140,7 @@ The native dbt task Output retains model and test names, timings, skips, and the
 | 18-task split transform `586425036233398` | 18 (2 hours) | 387.1s | 36s / 566s | 1.5942 | 0.999022 | 114 warehouse queries, 102.8s query duration |
 | Compact transform `15082858367983` | 4 (2 hours) | 227.5s | 6s / 218s | **1.082039** | Not attributable per run | 87 warehouse queries, 81.463s summed execution / 99.439s summed total |
 
-All Free Edition compute stayed within the existing no-paid-services setup. Delayed billing now shows **1.082039 jobs DBU** for compact run `15082858367983`. Warehouse `956f28a1a104215e` shows **3.538607 DBU** across Dec 24 through `03:00Z`, but available billing metadata does not attribute that daily amount to one run; the compact run's warehouse DBU and all-SKU total remain unclaimed. Older visible December 23 totals were 13.4586 dev-jobs DBUs and 9.0290 warehouse DBUs; seven billed ingest hours averaged 0.5923 jobs DBU/hour and two paired 18-task cycles measured 1.8685–1.9862 all-SKU DBU per published hour (linear 44.84–47.67 DBU/day). Those 24/day extrapolations remain unapproved. Production stays paused, all dev schedules remain paused, and no quota error occurred in the compact runs.
+All Free Edition compute stayed within the existing no-paid-services setup. Delayed billing now shows **1.082039 jobs DBU** for compact run `15082858367983`. Warehouse `956f28a1a104215e` shows **3.538607 DBU** across Dec 24 through `03:00Z`, but available billing metadata does not attribute that daily amount to one run; the compact run's warehouse DBU and all-SKU total remain unclaimed. Older visible December 23 totals were 13.4586 dev-jobs DBUs and 9.0290 warehouse DBUs; seven billed ingest hours averaged 0.5923 jobs DBU/hour and two paired 18-task cycles measured 1.8685–1.9862 all-SKU DBU per published hour (linear 44.84–47.67 DBU/day). Those 24/day extrapolations remain unapproved. Production stays paused. Dev ingest and transform schedules are temporarily active for the bounded 24-tick soak; its first five historical pilot hours succeeded, and soak results are pending.
 
 Production metadata was left untouched: job `148392017391427` remains `PAUSED` on its original deployment, the Olist catalog `olist_project` (68 tables) and job `60397381576699` remain present, and all writes stayed scoped to `github_activity` project paths and jobs.
 
