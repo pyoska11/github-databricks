@@ -107,11 +107,11 @@ The example ranks repositories by observed star events in published archive hour
 
 ### Lakeflow orchestration
 
-The production job remains paused and unchanged while the split hourly ingest and gated batch transform are validated in dev. [Open the dev ingest Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783), its [latest verified scheduled ingest run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783/run/115898723860213), the [dev transform Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084), or its [multi-hour validated batch run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084/run/571321704440602). The screenshots below remain genuine 2026-12-22 captures of the preceding compact 16-task job and scheduled run; refreshed split-job UI captures require an interactive Databricks sign-in and were not fabricated.
+The production job remains paused and unchanged while the split hourly ingest and gated batch transform are validated in dev. [Open the dev ingest Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783), its [latest verified scheduled ingest run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/841207157706783/run/507638372698746), the [dev transform Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084), or its [four-hour validated batch run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084/run/708964258386732). The Lakeflow screenshots below were refreshed from the authenticated dev UI on 2026-12-24: the 18-task split transform job graph and all 18 tasks succeeded in scheduled run `708964258386732`; they exclude account identity and workspace paths.
 
-![Dev Lakeflow job with compact manifest-derived model build dependencies](docs/screenshots/lakeflow-job.png)
+![Dev Lakeflow transform job with split 18-task manifest-derived model build dependencies](docs/screenshots/lakeflow-job.png)
 
-![Successful scheduled dev Lakeflow run showing ingestion, Bronze validation, work gate, ten dbt build tasks, cross-model validation, publication, and retention](docs/screenshots/successful-pipeline-run.png)
+![Successful scheduled dev split Lakeflow run showing all 18 tasks succeeded through candidate validation, publication, refresh, and retention](docs/screenshots/successful-pipeline-run.png)
 
 ## Measured results and limitations
 

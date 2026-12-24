@@ -103,7 +103,7 @@ Implementation and acceptance evidence is tracked in [reports/implementation.md]
 
 ### Additional portfolio acceptance gates
 
-- [x] Capture the required seven screenshots from the published UI. Production Dashboard and Genie plus dev Lakeflow DAG and successful run are real captures; the Lakeflow pair was recaptured on 2026-12-22 and no mock screenshots were used.
+- [x] Capture the required seven screenshots from the published UI. Production Dashboard and Genie plus dev Lakeflow DAG and successful run are real captures; the Lakeflow pair was refreshed on 2026-12-24 for the split transform job/run and no mock screenshots were used.
 - [x] Verify production Dashboard datasets and Genie answers after updated models and resources are deployed.
 - [x] Confirm GitHub Actions status for the feature branch and open a review-ready PR. Do not merge it.
 
@@ -146,3 +146,4 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [x] Record delayed billing at 2026-12-23T17:10Z honestly: December 22 dev jobs 3.6130 DBU, all jobs 4.6575 DBU, warehouse 5.0774 DBU, compact full run `66629452852813` jobs SKU 0.8823 DBU; December 23 billing was visible only through the 13:00 UTC bucket at 17:10 UTC, so new split-run DBU is not claimed. Keep production paused and reject unmeasured higher cadence.
 - [x] Reconcile overnight scheduled runs and delayed billing through `2026-12-24T01:31Z`: ingest hours 15 and 17–22 completed while hour 16 stayed pending on a 404; transform runs `586425036233398` (hours 15+17) and `708964258386732` (hours 18–21, 406.4s) published validated batches with no quota errors. December 23 visible dev jobs were 13.4586 DBUs, warehouse 9.0290 DBUs; seven billed ingest hours averaged 0.5923 jobs DBU (linear 14.22/day ingest-only) and two isolated paired cycles measured 1.8685–1.9862 DBU per published hour (linear 44.84–47.67 DBU/day all-SKU; component average 45.72/day). Post-22:00 billing was unavailable and not claimed; 24/day production remains unapproved and paused.
 - [x] Update README, PLAN, implementation report, screenshot provenance, and PR #1 with final evidence; push the feature branch without merging and keep production paused.
+- [x] Refresh split-job screenshots on 2026-12-24 after authentication recovered in the Orca embedded browser: `docs/screenshots/lakeflow-job.png` (transform job `201524833587084`, all 18 tasks in the Tasks graph) and `docs/screenshots/successful-pipeline-run.png` (scheduled run `708964258386732`, all 18 tasks succeeded, hours `2026-12-23-18`–`-21`). Captured in a 1024-wide dev viewport and cropped only to remove empty background below content; job-details sidebar closed and identity/workspace paths excluded.
