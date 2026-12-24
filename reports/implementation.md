@@ -322,3 +322,7 @@ The dev suite uses the four-hour stable snapshot. Its initial run matched 14/15;
 
 - Genuine screenshots were refreshed from the authenticated Orca embedded browser page on 2026-12-24: `docs/screenshots/lakeflow-job.png` (1024×520) shows dev transform job `201524833587084` Tasks tab with the 4-node graph `prepare_batch → transform_gate → dbt_build → publish`; `docs/screenshots/successful-pipeline-run.png` (1024×600) shows scheduled run `15082858367983` List tab with all four tasks succeeded (58s, 1s, 1m 11s, 1m 35s). The job-details sidebar and Resource/workspace-path columns were omitted and account identity details were excluded; crops removed only empty background below content.
 - `README.md`, `PLAN.md`, `docs/screenshots/README.md`, and this report were updated with the compact 3-job/6-task design, medallion layout, live-view bootstrap/migration commands, evidence, benchmark comparison, billing limitation, and screenshot provenance.
+
+### Delivery
+
+- Implementation/docs commit `2353fbe` was pushed to `feat/pipeline-hardening-coverage`. GitHub Actions passed both the push run `51500079063` and PR run `51500087042` (locked dependency sync, Ruff lint/format, **59 pytest cases**, dbt parse/list, dbt coverage/compact-topology check, and bundle validation). PR [#1](https://github.com/pyoska11/github-databricks/pull/1) remains open and unmerged; all dev schedules are paused in the bundle and workspace, production remains paused at its original deployment, and Olist resources are untouched.
