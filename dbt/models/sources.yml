@@ -1,0 +1,16 @@
+version: 2
+sources:
+  - name: github
+    database: "{{ target.catalog }}"
+    schema: "{{ var('source_schema', target.schema) }}"
+    tables:
+      - name: ingestion_ledger
+      - name: bronze
+      - name: transform_batch_items
+  - name: publication
+    database: "{{ target.catalog }}"
+    schema: "{{ target.schema }}"
+    tables:
+      - name: publication_scope
+      - name: batch_items
+        identifier: publication_scope

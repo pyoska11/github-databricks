@@ -1,0 +1,84 @@
+version: 2
+models:
+  - name: silver_observations
+    description: Compact eligible OpenDigger observations keyed by UTC archive hour and event ID.
+  - name: silver_events
+    description: Published canonical events deduplicated by event ID using the earliest validated archive.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: event_time
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+      - name: event_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [WatchEvent, ForkEvent, PullRequestEvent, IssuesEvent]
+
+unit_tests:
+  - name: canonical_duplicates_keep_earliest_archive
+    model: silver_events
+    given:
+      - input: ref('silver_observations')
+        rows:
+          - {event_id: "1", source_hour: "2026-12-15-08", checksum: "b", repo_id: 10, repo_name: "org/new"}
+          - {event_id: "1", source_hour: "2026-12-15-07", checksum: "a", repo_id: 10, repo_name: "org/old"}
+          - {event_id: "2", source_hour: "2026-12-15-08", checksum: "b", repo_id: 10, repo_name: "org/new"}
+      - input: source('publication', 'publication_scope')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", published_checksum: "a"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", published_checksum: "b"}
+    expect:
+      rows:
+        - {event_id: "1", source_hour: "2026-12-15-07", repo_id: 10}
+        - {event_id: "2", source_hour: "2026-12-15-08", repo_id: 10}
+  - name: published_scope_hides_unpublished_correction
+    model: silver_events
+    given:
+      - input: ref('silver_observations')
+        rows:
+          - {source_hour: "2026-12-15-07", checksum: "a", event_id: "1", event_type: WatchEvent, repo_id: 10, repo_name: "org/old"}
+          - {source_hour: "2026-12-15-07", checksum: "b", event_id: "1", event_type: WatchEvent, repo_id: 20, repo_name: "org/new"}
+          - {source_hour: "2026-12-15-07", checksum: "b", event_id: "2", event_type: WatchEvent, repo_id: 20, repo_name: "org/new"}
+      - input: source('publication', 'publication_scope')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", published_checksum: "a"}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-07", checksum: "a", event_id: "1", repo_id: 10}
+  - name: candidate_scope_exposes_validated_candidate_checksum
+    model: silver_events
+    given:
+      - input: ref('silver_observations')
+        rows:
+          - {source_hour: "2026-12-15-07", checksum: "a", event_id: "1", event_type: WatchEvent, repo_id: 10, repo_name: "org/old"}
+          - {source_hour: "2026-12-15-07", checksum: "b", event_id: "1", event_type: WatchEvent, repo_id: 20, repo_name: "org/new"}
+          - {source_hour: "2026-12-15-07", checksum: "b", event_id: "2", event_type: WatchEvent, repo_id: 20, repo_name: "org/new"}
+      - input: source('publication', 'publication_scope')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", published_checksum: "b"}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-07", checksum: "b", event_id: "1", repo_id: 20}
+        - {source_hour: "2026-12-15-07", checksum: "b", event_id: "2", repo_id: 20}
+  - name: candidate_batch_limits_silver_observations
+    model: silver_observations
+    given:
+      - input: source('github', 'bronze')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", checksum: "a", event_id: "1"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", event_id: "2"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "a", event_id: "3"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", event_id: "4", quarantine_reason: "malformed_event"}
+      - input: source('github', 'ingestion_ledger')
+        rows:
+          - {source: "opendigger", source_hour: "2026-12-15-07", checksum: "a", published_checksum: "a", status: "complete"}
+          - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", published_checksum: "a", status: "complete"}
+      - input: source('publication', 'publication_scope')
+        rows:
+          - {source_hour: "2026-12-15-08", published_checksum: "b", is_batch_item: true}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-08", checksum: "b", event_id: "2"}

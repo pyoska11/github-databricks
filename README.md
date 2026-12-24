@@ -1,51 +1,211 @@
 # GitHub Activity Lakehouse
 
-This Databricks Free Edition project analyzes observed public GitHub activity on a bounded OpenDigger pilot. It uses UTC archive hours and exposes partial coverage in the dashboard and Genie.
+[![CI](https://github.com/pyoska11/github-databricks/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pyoska11/github-databricks/actions/workflows/ci.yml)
 
-OpenDigger hourly archives → Unity Catalog volume and Bronze Delta → dbt Silver and Gold → AI/BI dashboard and native Genie.
+A bounded, UTC-aligned data engineering project for analyzing observed public GitHub activity from OpenDigger hourly archives. It supports repository activity analysis, publication coverage monitoring, and repeatable archive recovery on Databricks Free Edition.
 
-## Run the dev project
+> Star events are observed `WatchEvent` activity, not current repository star totals. Coverage is partial and sampled; missing hours mean unknown activity.
 
-Use Python 3.12, uv 0.10.6 and Databricks CLI 1.31.0 or later. The project expects the existing `DEFAULT` OAuth profile and SQL warehouse `956f28a1a104215e`. Use the workspace's default storage for the `github_activity` catalog. In a new deployment of this project, create the target schema and its `archives` managed volume before the first ingestion run. Deploy only the job first with `databricks bundle deploy -t dev -p DEFAULT --select jobs.github_activity`. Run it successfully before deploying the full bundle so Genie can validate the curated tables.
+## Architecture
+
+```mermaid
+flowchart LR
+    A[OpenDigger hourly archive] --> B[Ingest job :50 UTC<br/>One task: guard, download, validate]
+    B --> C[Unity Catalog archive volume]
+    B --> D[Bronze Delta and ingestion ledger]
+    D --> E[Gated transform job :15 every 4h<br/>prepare_batch freezes candidate batch]
+    E --> F{transform_gate}
+    F -->|no work| X[Downstream excluded]
+    F -->|work| G[One native dbt build<br/>10 models, 34 data tests, 5 unit tests]
+    G --> H[Locked atomic publish<br/>candidate Silver + published checksum]
+    H --> I[Live published views<br/>Silver/Gold]
+    I --> J[AI/BI Dashboard]
+    I --> K[Native Genie]
+    D --> L[Separate daily maintenance job<br/>Retention preview / scoped apply]
+```
+
+## Stack and data model
+
+- **Databricks Free Edition:** Lakeflow Jobs, serverless SQL warehouse, Unity Catalog managed volume and Delta tables.
+- **Transform and quality:** dbt Core with `dbt-databricks`; Python 3.12, `requests`, pytest, Ruff, and uv.
+- **Analytics:** native Databricks AI/BI Dashboard and Genie; no external LLM or dashboard service.
+- **CI:** GitHub Actions runs locked dependency sync, lint, formatting, pytest, dbt parse/list, and dbt coverage/topology checks. Cloud deployment uses the local `DEFAULT` OAuth profile.
+
+| Layer | Contents |
+| --- | --- |
+| Bronze | Complete compressed archives in the project volume; selected Watch, Fork, Pull Request, and Issues events in Delta; malformed records quarantined; one compact per-hour ledger. Missing hours are derived from a bounded UTC sequence and anti-join against the ledger. |
+| Candidate | `dev_candidate`/`prod_candidate` schema receives one frozen `publication_scope` table with batch identity and batch-membership flag, plus cloned `silver_observations`. Candidate Silver/Gold build from that immutable scope; the dbt `on-run-start` macro checks the batch identity there so a stale repair cannot modify a newer candidate. |
+| Silver | `dbt/models/silver/silver_observations.sql` (incremental, checksum-versioned observations) and `silver_events.sql` (canonical published events deduplicated by event ID from the earliest published archive). |
+| Gold | `dbt/models/gold/` contains `dim_repository`, `fact_repo_activity_hourly`, `fact_repo_activity_daily`, `mart_event_type_hourly`, `mart_repo_trending`, `mart_pr_issue_activity`, `mart_data_coverage`, and `mart_pipeline_health`. |
+
+The dbt project keeps medallion layers in `dbt/models/silver/` and `dbt/models/gold/` with split `schema.yml` files, shared sources in `dbt/models/sources.yml`, singular tests in `dbt/tests/`, and a candidate-scope batch assertion in `dbt/macros/assert_candidate_batch.sql`. It has **10 models, 34 data tests, and 5 dbt unit tests**. `scripts/check_dbt_coverage.py` verifies the model/test counts, medallion paths, and compact bundle topology.
+
+Published views resolve visibility live from `publication_scope` (all rows with `published_checksum IS NOT NULL` in the ledger), so published analytics always show the last successfully published checksum even while a correction is running, failed, or completed but not yet published. There is no scheduled published-view refresh task. View definition changes are applied explicitly, and first-time bootstrap builds the base main-schema objects once; see [Bootstrap and explicit view migration](#bootstrap-and-explicit-view-migration).
+
+The archive manifest, compressed byte count, SHA-256, gzip integrity, and event count are checked before Bronze publication. The ledger and archive hour make replays idempotent. The ingest job runs at most one archive per run and one concurrent run. In `scheduled` mode the trigger-derived hour gets priority; otherwise discovery checks due pending, failed, or stale ledger work, then uses a bounded expected-hour sequence from configured `start_hour` through the latest finalized hour and anti-joins against the ledger for the first never-attempted gap. `recover` mode skips scheduled-hour priority. No separate gap cursor is needed. A 404 or transient failure records a pending ledger row with exponential backoff instead of a completed archive; it is never reported as ingested. Normal replay of a published hour is an explicit no-op, while `force_recheck=true` re-downloads the source and records a correction only when the checksum changes. Publication lag, lookback, and the schedules are bundle variables; the benchmark-approved cap remains one archive per run.
+
+## Lakeflow orchestration
+
+The bundle defines **3 non-overlapping Lakeflow jobs with 6 native tasks total**, each with `max_concurrent_runs=1`. Bundle schedule defaults are `PAUSED`. During the bounded dev soak, only hourly ingest and four-hourly transform are temporarily `UNPAUSED`; maintenance and production stay paused.
+
+- **Ingest** (`841207157706783`, job name `GitHub Activity Ingest - dev`) runs on `0 50 * * * ?` UTC when unpaused. Its single task `ingest` combines the inline schedule guard, one-archive download/Bronze write, validation reconciliation, and ledger/checkpoint update. The guard pauses periodic schedules after three consecutive definitive failures while manual/repair runs bypass it. No separate `schedule_guard` or `bronze_validation` tasks remain.
+- **Transform** (`201524833587084`, job name `GitHub Activity Transform - dev`) runs on `0 15 0,4,8,12,16,20 * * ?` UTC when unpaused. Its 4 native tasks are `prepare_batch → transform_gate → dbt_build → publish`:
+  - `prepare_batch` runs under the `pipeline_lock` lease, snapshots every complete unpublished `(hour, checksum)` pair into one per-hour `transform_batch_items` lifecycle relation, clones main `silver_observations`, and writes one frozen candidate `publication_scope` table carrying both visible checksum and batch membership. Batch ID is stored in that scope; no header, owner, or candidate-items table is needed.
+  - `transform_gate` is an if/else condition on `prepare_batch.values.has_work == "true"`; when false, `dbt_build` and `publish` are excluded.
+  - `dbt_build` is one native dbt task running locked `dbt deps` then `dbt build --exclude package:elementary --vars ...`, preserving 10 models, 34 data tests, and 5 unit tests (49 business nodes); project ownership and Elementary package hooks run in the same invocation. `run_results.json` and task Output preserve per-model/per-test visibility. The dbt `on-run-start` macro asserts the candidate scope's batch ID equals the run batch.
+  - `publish` runs under the same lock, verifies candidate batch identity, frozen scope, ledger stability, and candidate Silver/Gold reconciliation against the exact batch, merges only that batch's candidate Silver rows into main, and atomically MERGEs `published_checksum` in the ledger. A failed `dbt_build` blocks `publish`.
+- **Maintenance** (`32333864834539`, job name `GitHub Activity Maintenance - dev`) runs on `0 30 2 * * ?` UTC when unpaused. Its single task `retention` defaults to `retention_mode=preview` with `max_retire_hours=200`. It acquires the pipeline lock, skips active/preparing/validated batch hours, retires only eligible complete published project hours older than seven days in order archive file → Bronze rows → ledger `archive_path=NULL`, and preserves checksum/row metadata.
+
+A single-row Delta lease table `pipeline_lock` serializes ingest mutations, prepare freeze, publish commit, and retention apply. A failed or invalid candidate remains unpublished because main Silver events and published Gold read the last published checksum. Native Lakeflow repair of an old failed run can reuse its successful tasks, but the dbt candidate-scope assertion and publish check block stale repairs from modifying a newer candidate or publication.
+
+The inspected OpenDigger payload omitted `payload.pull_request.merged` for all 6,869 closed PR events in the production sample. The project reports merge status as unknown and returns a null merged total when any relevant status is missing. It does not treat missing payload data as zero.
+
+## Dashboard and Genie
+
+- [Published production Dashboard](https://dbc-2b5c4769-7757.cloud.databricks.com/dashboardsv3/01f1f882fe41109bba25a125039a4198/published)
+- [Published production Genie space](https://dbc-2b5c4769-7757.cloud.databricks.com/genie/rooms/01f1f88359a8135d9ed9a766d63ff85a)
+
+The Dashboard has Overview, Repository Analytics, Activity Trends, and Pipeline Monitoring pages. Overview includes seven KPI counters. Its curated datasets show partial UTC coverage, top repositories by observed stars and forks, daily/hourly activity, quality counts, and missing hours. Repository Analytics includes a repository selector and UTC date-range filter shared by its three rankings; both were tested against production data. Genie instructions define publication filters, comparable covered periods, and unavailable metrics. Representative questions include:
+
+- Which repositories had the most observed star or fork events in published hours?
+- What were observed event and PR/issue counts by UTC hour or day?
+- How many archive hours are published, missing, pending, or failed?
+- What merged PR total can be reported when merge status is missing?
+
+The production Dashboard and Genie definitions remain intact and readable through the workspace API (Dashboard `01f1f882fe41109bba25a125039a4198`, Genie `01f1f88359a8135d9ed9a766d63ff85a`, warehouse `956f28a1a104215e`). After the compact/medallion views were migrated, all 15 dev Dashboard dataset queries succeeded and all 15 dev Genie cases matched independent warehouse SQL exactly. Production remains on its original paused job and one published hour.
+
+The four Dashboard screenshots and Genie example below are genuine production captures from 2026-12-15. The production snapshot at that capture had one published archive hour out of eight expected (12.5% coverage), seven missing hours, and a five-hour publication lag. This is partial, sampled activity, not complete hourly coverage.
+
+### Dashboard
+
+#### Overview
+
+![Production Dashboard overview with observed activity KPIs and partial UTC coverage](docs/screenshots/dashboard-overview.png)
+
+#### Repository analytics
+
+![Production repository rankings for observed star events, forks, and activity](docs/screenshots/dashboard-repositories.png)
+
+#### Activity trends
+
+![Production hourly and daily activity trends for covered UTC periods](docs/screenshots/dashboard-trends.png)
+
+#### Pipeline monitoring
+
+![Production publication health, missing hours, lag, and data quality](docs/screenshots/dashboard-monitoring.png)
+
+### Genie example
+
+The example ranks repositories by observed star events in published archive hours. These are not current repository star totals.
+
+![Native Genie answer with top five repositories by observed star events](docs/screenshots/genie-example.png)
+
+### Lakeflow orchestration
+
+The production job remains paused and unchanged while the compact hourly ingest, gated transform, and scoped maintenance jobs are validated in dev. [Open the dev transform Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084) or its [verified successful compact run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084/run/15082858367983). The screenshots below were refreshed from the authenticated dev UI on 2026-12-24: the transform job shows its 4-task graph `prepare_batch → transform_gate → dbt_build → publish`, and the successful scheduled run `15082858367983` shows all 4 tasks succeeded (58s, 1s, 1m 11s, 1m 35s). Identity details and workspace paths are excluded.
+
+![Dev Lakeflow transform job with four-task gated dbt graph](docs/screenshots/lakeflow-job.png)
+
+![Successful scheduled dev compact Lakeflow run showing all four tasks succeeded](docs/screenshots/successful-pipeline-run.png)
+
+The native dbt task Output retains model and test names, timings, skips, and the final totals. These captures show the real successful build (`PASS=50/50`) and a controlled uniqueness-test failure (`PASS=12, ERROR=1, SKIP=37`); Lakeflow Repair reran the failed dbt task and publication successfully.
+
+![Native dbt task Output with all models and tests passing](docs/screenshots/dbt-output-success.png)
+
+![Native dbt task Output showing a failed uniqueness test and skipped dependents](docs/screenshots/dbt-output-failure.png)
+
+### Elementary OSS observability
+
+The branch integrates the pinned OSS dbt package `elementary-data/elementary==0.26.1` with `dbt-core==1.11.11` and `dbt-databricks==1.13.1`. The package supplies its standard metadata models and run hooks; the existing candidate ownership hook remains in place. Elementary metadata uses a separate schema derived from the dbt candidate schema (`dev_candidate_elementary` in dev). The recurring business build excludes `package:elementary`; all 10 business models, 34 data tests, and 5 unit tests remain selected. Bootstrap or refresh the 30 package models only when needed:
+
+```sh
+dbt run --select package:elementary --vars '{"source_schema":"dev"}'
+```
+
+Generate a stock HTML report on demand with Elementary CLI 0.26.2 on Python 3.12, using the `elementary` profile alias in `dbt/profiles.yml.example`. Set the Databricks host and `DATABRICKS_CONFIG_PROFILE=DEFAULT` in the environment, then select the latest or an exact invocation and disable failing-row samples:
+
+```sh
+uv run --python 3.12 --with 'elementary-data[dbt1-databricks]==0.26.2' \
+  edr report --profiles-dir <profiles-dir> --select invocation_id:<invocation-id> \
+  --disable-samples true --open-browser false
+```
+
+The command writes a local HTML report that can be opened in an authenticated local browser. Databricks notebook `displayHTML` accepted the report but rendered a blank iframe in the POC, so the README makes no claim of a working notebook embed. The earlier passing and controlled-failure report captures are [elementary-success.png](docs/screenshots/elementary-success.png) and [elementary-failure.png](docs/screenshots/elementary-failure.png); the implementation report separates those fixture results from real-project validation and billing evidence. The active soak job has not been redeployed while it runs.
+
+## Measured results and limitations
+
+- **Compact successful run** `15082858367983` (2026-12-24, hour `2026-12-23-23` plus `-22`) completed in **227.475s wall** with 4 tasks and cumulative task setup **6s**, execution **218s**. `prepare_batch` 58.6s wall (setup 2s, exec 56s); `transform_gate` 0.9s; `dbt_build` 71.2s wall (setup 1s, exec 70s; dbt phase 38.88s) with **PASS=50 WARN=0 ERROR=0 SKIP=0 TOTAL=50** (10 models, 34 data tests, 5 unit tests); `publish` 95.3s wall (setup 3s, exec 92s), reconciled 310,603 + 300,787 events and published hours `2026-12-23-22` and `-23`. Warehouse query history inside the dbt task window shows 87 warehouse queries (all dbt) with 81.463s summed execution and 99.439s summed total duration.
+- **Controlled failure and repair**: run `1043892686590887` on hour `2026-12-24-00` injected `validation_fixture=fail`; `dbt_build` task `679813076015348` failed on `Failure in test unique_silver_observations` with `PASS=12 ERROR=1 SKIP=37 TOTAL=50`, and `publish` was skipped. Native repair `581667025031661` reran only `dbt_build` `694117014414355` (exec 73s, setup 2s; dbt phase 36.32s, **PASS=50/50**) and `publish` `281932843563976` (exec 41s, setup 2s; reconciled 298,182 events, published hour `2026-12-24-00`, `remaining_pending_hours=0`); `prepare_batch` and `transform_gate` were reused, not rerun.
+- **Stale repair isolation**: failed run `165941043211533` (old batch `batch-165941043211533`) was repaired after newer batch `batch-15082858367983` superseded it. Repair `598096153044333` reran only `dbt_build` `789214321953531` (+ skipped `publish`), which failed in the dbt ownership hook with `Candidate schema does not belong to batch batch-165941043211533`; it did not touch the newer candidate.
+- **Correction visibility**: a controlled ledger-state integration test toggled hour `2026-12-23-22` through running, failed, and completed-new-checksum correction states. In all states `publication_scope` and `mart_data_coverage` kept the old published checksum, and Silver events/observations/hourly Gold stayed at 310,603 rows with identical fingerprint (`-4743109848023366355`). The ledger was restored exactly and baseline equality re-verified.
+- **Overlap and locking**: scheduled ingest run `707265502034855` started at 02:50:05 UTC while compact transform `15082858367983` was running and completed hour `2026-12-24-00` at 02:51:50. The transform publish still published only its validated frozen hours `22/23`; `pipeline_lock` was free after all runs and candidate ownership stayed explicit.
+- **Maintenance preview**: run `412610292336161`, task `452605867948603` succeeded (14.4s wall, setup 3s, exec 10s) with `{"mode":"preview","max_retire_hours":200,"eligible_hours":[],"eligible_bronze_rows":0,"retired_hours":[],"skipped_hours":[]}`. Local retention tests cover preview/apply, active-batch exclusion, exact archive deletion, and resumability.
+- **Current dev state**: 20 published hours (`2026-12-15-07` through `2026-12-24-00` in `publication_scope`), 5 genuine pending source-404 hours (`2026-12-22-11`, `-17`, `-23`, `2026-12-23-05`, `-16`), 186 missing hours, 0 failed, 0 awaiting publication, 191 backlog, availability 0.0948, 16,680,916 published source events, latest published hour `2026-12-24T00:00Z`, publication lag 1 hour, latest ingestion 72.87s from run `707265502034855`. The 20 published hours include the validated hour `2026-12-24-00`; the pending hours remain visibly missing/unpublished.
+- The first scheduled tick of the bounded soak was ingest run `1039471414972979` at 13:50 UTC. It succeeded for expected hour `2026-12-24-11`, retained 310,913 Bronze rows with 14 quarantined, and reported 20 published hours plus 6 complete hours awaiting the next transform (backlog 201, availability 0.0905). The 24-tick soak is still in progress; no sustained-cadence or POC DBU claim is made.
+- Two later scheduled ticks also succeeded: run `903106876016885` completed `2026-12-24-12` with 322,152 Bronze rows / 8 quarantined in 163.480s; run `981882346820086` completed `-13` with 322,028 Bronze rows / 7 quarantined in 149.477s. The 16:15 UTC transform `385520637157381` froze those three scheduled hours plus five historical pilot hours; its dbt task was still running at the latest check. This is three scheduled ticks, not a completed soak.
+- After that scheduled transform completed, the real dbt project was run against a shallow-cloned snapshot in a separate schema. The passing build selected all 10 business models, 34 data tests, and 5 unit tests and recorded 52/52 PASS including hooks. A controlled failure recorded `PASS=14 ERROR=1 SKIP=37 TOTAL=52`; Elementary still recorded the invocation. Rebuilding the same snapshot repaired it to 52/52 PASS. These runs never published from the isolated schema.
+- At 8 threads, the isolated integrated build took 85.97s; Elementary's end hook took 7.44s. The same 8-hour batch's pre-integration Lakeflow dbt task took 52.49s. This cross-environment comparison does not attribute the entire 33.48s difference to Elementary; query-history and billing attribution are pending. The active soak job was not redeployed.
+
+### Benchmark comparison
+
+| Path | Tasks | Wall | Cumulative task setup / execution | Jobs SKU DBU | Warehouse DBU | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 18-task split transform `586425036233398` | 18 (2 hours) | 387.1s | 36s / 566s | 1.5942 | 0.999022 | 114 warehouse queries, 102.8s query duration |
+| Compact transform `15082858367983` | 4 (2 hours) | 227.5s | 6s / 218s | **1.082039** | Not attributable per run | 87 warehouse queries, 81.463s summed execution / 99.439s summed total |
+
+All Free Edition compute stayed within the existing no-paid-services setup. Delayed billing now shows **1.082039 jobs DBU** for compact run `15082858367983`. Warehouse `956f28a1a104215e` shows **3.538607 DBU** across Dec 24 through `03:00Z`, but available billing metadata does not attribute that daily amount to one run; the compact run's warehouse DBU and all-SKU total remain unclaimed. Older visible December 23 totals were 13.4586 dev-jobs DBUs and 9.0290 warehouse DBUs; seven billed ingest hours averaged 0.5923 jobs DBU/hour and two paired 18-task cycles measured 1.8685–1.9862 all-SKU DBU per published hour (linear 44.84–47.67 DBU/day). Those 24/day extrapolations remain unapproved. Production stays paused. Dev ingest and transform schedules are temporarily active for the bounded 24-tick soak; its first five historical pilot hours succeeded, and soak results are pending.
+
+Production metadata was left untouched: job `148392017391427` remains `PAUSED` on its original deployment, the Olist catalog `olist_project` (68 tables) and job `60397381576699` remain present, and all writes stayed scoped to `github_activity` project paths and jobs.
+
+## Reproduce locally
+
+Requirements: Python 3.12, uv 0.10.6, Databricks CLI 1.31.0 or later, the existing `DEFAULT` OAuth profile, and warehouse `956f28a1a104215e`.
 
 ```sh
 uv sync --locked --group dbt
+uv run --no-sync dbt deps --project-dir dbt
+uv run --no-sync ruff check src notebooks tests scripts
+uv run --no-sync ruff format --check src notebooks tests scripts
 uv run --no-sync pytest
+mkdir -p /tmp/dbt-profile && cp dbt/profiles.yml.example /tmp/dbt-profile/profiles.yml
+DATABRICKS_HOST=example.cloud.databricks.com uv run --no-sync dbt parse --project-dir dbt --profiles-dir /tmp/dbt-profile
+DATABRICKS_HOST=example.cloud.databricks.com uv run --no-sync dbt ls --project-dir dbt --profiles-dir /tmp/dbt-profile --resource-type model --output path
+uv run --no-sync python scripts/check_dbt_coverage.py
 databricks bundle validate -t dev -p DEFAULT
-databricks bundle deploy -t dev -p DEFAULT
-databricks bundle run -t dev -p DEFAULT github_activity
+databricks bundle validate -t prod -p DEFAULT
 ```
 
-Set `--params hour=YYYY-MM-DD-HH` on a run to replay one finalized UTC hour or recover a gap outside the lookback window. Automatic discovery checks at most 12 recent hours by default, waits 20 minutes after each hour closes, and picks the oldest eligible gap. A 404 records a pending archive so a later attempt can recover it. Every run processes at most one archive.
+### Bootstrap and explicit view migration
 
-The source is the public [OpenDigger GitHub event archive](https://open-digger.cn/en/docs/user-docs/data-sources/github). This project consumes the upstream feed and its checksummed manifests. OpenDigger publishes the archive under CC0 1.0 Universal for rights it holds. Coverage depends on the public GitHub Events API and when OpenDigger publishes each hour. The pipeline checks the manifest, compressed bytes, SHA-256, gzip integrity and record count before accepting an hour. [OpenDigger data license](https://open-digger.cn/en/docs/user-docs/data-license)
-
-## Data model and coverage
-
-- `ingestion_ledger` records the archive status, attempt count, checksums, timings, counts and run ID. The managed volume stores the complete compressed archive.
-- `bronze` retains Watch, Fork, Pull Request and Issues events, raw payload and quarantined records. An atomic source-hour replacement makes reprocessing safe. The ledger has counts for all observed event types.
-- `silver_observations` incrementally replaces only accepted hours with a changed checksum. `silver_events` picks a canonical event by ID across the available hours. The normalized layer keeps no actor fields or free-form event content.
-- Gold reports repository activity by UTC archive hour and date, observed PR and issue counts, event types, the latest observed repository name, and comparable-hour star activity. Use `repo_id` to join repository data. Observed star events count WatchEvent actions of `started`. PR merges are included in PR closes. Current repository star totals, net stars, and language are unavailable.
-- `mart_data_coverage` includes expected finalized hours, missing and pending hours, and a `validated` publication flag. `mart_pipeline_health` shows publication lag, coverage and ingestion duration. Use matched published UTC hours for growth comparisons.
-
-## Operate and recover
-
-Start with one archive per day. The dev bundle has a paused 04:00 UTC schedule. The production pilot runs daily at 04:00 UTC once enabled after acceptance. Increase cadence only after observing stable execution and quota capacity at the current scale. The two benchmark jobs took about 100 seconds end to end on representative runs, with 496,740,014 and 546,086,931 compressed bytes respectively. See the [benchmark report](reports/benchmark.md) and [implementation report](reports/implementation.md).
+For a new workspace, create the `github_activity` catalog with default storage, target schema, and managed `archives` volume. Deploy the jobs first, let the ingest job seed one finalized archive (which initializes the ledger, Bronze, `publication_scope`, and lock table), then create the main-schema base objects and published views once from the dbt project using the main target schema, for example:
 
 ```sh
-databricks jobs get-run RUN_ID -p DEFAULT -o json
-databricks jobs get-run-output TASK_RUN_ID -p DEFAULT -o json
-uv run --python 3.12 scripts/verify_pipeline.py gold
+uv run --no-sync dbt run --project-dir dbt --profiles-dir <profile-dir> --target dev \
+  --exclude package:elementary \
+  --vars '{"coverage_start":"2026-12-15-07","archive_publication_lag_minutes":60,"source_schema":"dev","published_bootstrap":true}'
 ```
 
-For a failed transform or publication, inspect task output and the ledger first. Repair or rerun after addressing the error. The publication task runs after dbt tests and writes the accepted checksum to the ledger. If quota is exhausted, wait for the platform to restore compute access before retrying. The plan proposes seven days for raw archives and Bronze, with longer retention for Silver and Gold. Cleanup is pending validation and applies only to project-owned paths and tables.
+This creates main `silver_observations` from only checksummed published hours and creates the Silver/Gold views. The `published_bootstrap=true` branch reads the main published `publication_scope` view and does not require a batch-items compatibility relation. The candidate transform task runs `dbt deps` followed by one `dbt build --exclude package:elementary`; package hooks still record results. `publish` is the only workflow step that writes main `silver_observations` and ledger publication state. This bootstrap SQL compiled and the consolidated path passed an isolated real-data build, but a clean main-schema Lakeflow bootstrap has not yet run: the current dev soak uses the previous deployment and was deliberately not redeployed. For later view-definition-only migrations on an existing schema, skip rebuilding the incremental observations table:
 
-The AI/BI definition is in `assets/` and the Genie configuration is in `resources/analytics.yml`. Try asking Genie for observed star events by published UTC hour, the top repositories by observed star events, or the number of missing finalized archive hours. The evaluation compares Genie with SQL against curated models.
+```sh
+uv run --no-sync dbt run --project-dir dbt --profiles-dir <profile-dir> --target dev \
+  --exclude silver_observations \
+  --vars '{"coverage_start":"2026-12-15-07","archive_publication_lag_minutes":60,"source_schema":"dev"}'
+```
 
-CI uses the pinned uv lockfile for lint, pytest and dbt parsing. Bundle validation and deployment use local OAuth until an unattended deployment credential is verified. Once deployed, Lakeflow schedules execute on Databricks compute.
+Use a prod profile/target with `schema: prod` and `source_schema: prod` for production. Deploy the full bundle only after the required Gold views exist so Dashboard/Genie resources can resolve curated tables. Keep schedules paused unless an approved bounded test window is active.
 
-## Project retention
+### Operations
 
-The job's `retention_mode` defaults to `preview`. After publication, the retention task reports up to ten completed and published archive hours that reached seven days. Preview only reads the ledger. For an approved cleanup window, run the project job's retention task with `--only retention --params retention_mode=apply`. It checks the project namespace and checksum-addressed path before deleting expired files and the matching Bronze hour. The ledger keeps checksum and coverage evidence. Compact Silver and Gold remain available. Test a preview before any cleanup.
+The dev jobs are `github_activity` (ingest `841207157706783`), `github_activity_transform` (`201524833587084`), and `github_activity_maintenance` (`32333864834539`). Run one-off operations only after reviewing cost/quota state:
 
-`silver_observations` disables dbt full refresh because its compact history can outlive Bronze. Restore an old hour from its OpenDigger archive if a reconstruction requires an expired Bronze source.
+```sh
+databricks bundle deploy -t dev -p DEFAULT
+databricks jobs run-now --no-wait -p DEFAULT -o json --json '{"job_id":841207157706783,"job_parameters":{"hour":"YYYY-MM-DD-HH","force_recheck":"false"}}'
+databricks jobs run-now --no-wait -p DEFAULT -o json --json '{"job_id":841207157706783,"job_parameters":{"recovery_mode":"recover"}}'
+databricks jobs run-now --no-wait -p DEFAULT -o json --json '{"job_id":201524833587084,"job_parameters":{"validation_fixture":""}}'
+databricks jobs run-now --no-wait -p DEFAULT -o json --json '{"job_id":32333864834539,"job_parameters":{"retention_mode":"preview","max_retire_hours":"200"}}'
+databricks jobs get-run <run_id> -p DEFAULT -o json
+```
+
+The transform job processes every complete unpublished hour/checksum pair in one frozen batch and is gated the same way manually or on schedule. Retention defaults to preview; use `retention_mode=apply` only after reviewing eligible hours and historical invariance. Never place OAuth tokens or local authentication caches in the repository. Olist catalogs, jobs, schedules, and data are outside this project and must remain untouched.

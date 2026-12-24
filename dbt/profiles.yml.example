@@ -3,9 +3,21 @@ github_activity:
   outputs:
     dev:
       type: databricks
-      method: oauth
+      auth_type: oauth
       host: "{{ env_var('DATABRICKS_HOST') }}"
       http_path: /sql/1.0/warehouses/956f28a1a104215e
       catalog: github_activity
       schema: dev
+      threads: 2
+
+elementary:
+  target: dev
+  outputs:
+    dev:
+      type: databricks
+      auth_type: oauth
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: /sql/1.0/warehouses/956f28a1a104215e
+      catalog: github_activity
+      schema: dev_candidate_elementary
       threads: 2

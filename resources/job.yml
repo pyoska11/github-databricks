@@ -1,13 +1,13 @@
 resources:
   jobs:
     github_activity:
-      name: GitHub Activity - ${bundle.target}
+      name: GitHub Activity Ingest - ${bundle.target}
       max_concurrent_runs: 1
-      timeout_seconds: 1800
+      timeout_seconds: 1500
       schedule:
-        quartz_cron_expression: ${var.schedule_cron}
+        quartz_cron_expression: ${var.schedule_cron_ingest}
         timezone_id: UTC
-        pause_status: ${var.schedule_state}
+        pause_status: ${var.schedule_state_ingest}
       environments:
         - environment_key: ingestion
           spec:
@@ -15,17 +15,15 @@ resources:
             dependencies:
               - requests==2.34.2
               - urllib3==2.8.1
-        - environment_key: dbt
-          spec:
-            environment_version: "4"
-            dependencies:
-              - dbt-core==1.11.11
-              - dbt-databricks==1.13.1
       parameters:
         - name: hour
           default: ""
-        - name: retention_mode
-          default: preview
+        - name: recovery_mode
+          default: scheduled
+        - name: validation_fixture
+          default: ""
+        - name: force_recheck
+          default: "false"
       tasks:
         - task_key: ingest
           environment_key: ingestion
@@ -41,41 +39,114 @@ resources:
               lookback_hours: ${var.lookback_hours}
               max_hours: ${var.max_hours}
               run_id: "{{job.run_id}}"
-        - task_key: transform
-          depends_on:
-            - task_key: ingest
+              hour: "{{job.parameters.hour}}"
+              recovery_mode: "{{job.parameters.recovery_mode}}"
+              publication_lag_minutes: ${var.archive_publication_lag_minutes}
+              scheduled_time: "{{job.trigger.time.iso_datetime}}"
+              force_recheck: "{{job.parameters.force_recheck}}"
+              validation_fixture: "{{job.parameters.validation_fixture}}"
+              job_id: "{{job.id}}"
+              trigger_type: "{{job.trigger.type}}"
+
+    github_activity_transform:
+      name: GitHub Activity Transform - ${bundle.target}
+      max_concurrent_runs: 1
+      timeout_seconds: 1500
+      schedule:
+        quartz_cron_expression: ${var.schedule_cron_transform}
+        timezone_id: UTC
+        pause_status: ${var.schedule_state_transform}
+      environments:
+        - environment_key: ingestion
+          spec:
+            environment_version: "4"
+            dependencies:
+              - requests==2.34.2
+              - urllib3==2.8.1
+        - environment_key: dbt
+          spec:
+            environment_version: "4"
+            dependencies:
+              - dbt-core==1.11.11
+              - dbt-databricks==1.13.1
+      parameters:
+        - name: validation_fixture
+          default: ""
+      tasks:
+        - task_key: prepare_batch
+          environment_key: ingestion
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 360
+          timeout_seconds: 300
+          notebook_task:
+            notebook_path: ../notebooks/prepare_batch.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${bundle.target}
+              run_id: "{{job.run_id}}"
+              job_id: "{{job.id}}"
+              trigger_type: "{{job.trigger.type}}"
+        - task_key: transform_gate
+          depends_on:
+            - task_key: prepare_batch
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.prepare_batch.values.has_work}}"
+            right: "true"
+        - task_key: dbt_build
+          depends_on:
+            - task_key: transform_gate
+              outcome: "true"
+          disable_auto_optimization: true
+          max_retries: 0
+          timeout_seconds: 900
           environment_key: dbt
           dbt_task:
             source: WORKSPACE
             project_directory: ../dbt
             warehouse_id: ${var.warehouse_id}
             catalog: ${var.catalog}
-            schema: ${bundle.target}
+            schema: ${var.candidate_schema}
             commands:
-              - dbt run --vars '{"coverage_start":"${var.start_hour}"}'
-              - dbt test --vars '{"coverage_start":"${var.start_hour}"}'
+              - dbt deps
+              - dbt build --exclude package:elementary --vars '{"coverage_start":"${var.start_hour}","archive_publication_lag_minutes":${var.archive_publication_lag_minutes},"source_schema":"${bundle.target}","batch_id":"{{tasks.prepare_batch.values.batch_id}}","validation_fixture":"{{job.parameters.validation_fixture}}"}'
         - task_key: publish
           depends_on:
-            - task_key: transform
+            - task_key: dbt_build
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 180
+          timeout_seconds: 480
           notebook_task:
             notebook_path: ../notebooks/publish.py
             base_parameters:
               catalog: ${var.catalog}
               schema: ${bundle.target}
+              batch_id: "{{tasks.prepare_batch.values.batch_id}}"
+              run_id: "{{job.run_id}}"
+
+    github_activity_maintenance:
+      name: GitHub Activity Maintenance - ${bundle.target}
+      max_concurrent_runs: 1
+      timeout_seconds: 900
+      schedule:
+        quartz_cron_expression: ${var.schedule_cron_maintenance}
+        timezone_id: UTC
+        pause_status: ${var.schedule_state_maintenance}
+      parameters:
+        - name: retention_mode
+          default: preview
+        - name: max_retire_hours
+          default: "200"
+      tasks:
         - task_key: retention
-          depends_on:
-            - task_key: publish
           disable_auto_optimization: true
           max_retries: 0
-          timeout_seconds: 180
+          timeout_seconds: 600
           notebook_task:
             notebook_path: ../notebooks/retain.py
             base_parameters:
               catalog: ${var.catalog}
               schema: ${bundle.target}
+              retention_mode: "{{job.parameters.retention_mode}}"
+              max_retire_hours: "{{job.parameters.max_retire_hours}}"
+              run_id: "{{job.run_id}}"

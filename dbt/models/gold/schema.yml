@@ -1,0 +1,63 @@
+version: 2
+models:
+  - name: dim_repository
+    description: Latest observed non-null repository name keyed by stable GitHub repository ID.
+    columns:
+      - name: repo_id
+        data_tests: [unique, not_null]
+  - name: fact_repo_activity_hourly
+    description: Published observed event metrics grouped by repository ID and UTC archive hour. Star events count WatchEvent started events; merged PR counts are null when the source omits merge status.
+    columns:
+      - name: source_hour
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+  - name: fact_repo_activity_daily
+    description: UTC daily observed activity sums for covered archive hours.
+    columns:
+      - name: day_utc
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+  - name: mart_data_coverage
+    description: Finalized UTC archive hours with ingestion and validation status. Missing hours represent unknown activity.
+    columns:
+      - name: source_hour
+        data_tests: [unique, not_null]
+  - name: mart_repo_trending
+    description: Star activity change across matched validated UTC hours of adjacent days. Relative change is null when prior stars are zero.
+    columns:
+      - name: repo_id
+        data_tests: [unique, not_null]
+  - name: mart_pr_issue_activity
+    description: Published PR and issue actions by repository ID and UTC date. A merged PR is a subset of closed PRs; merge status is unknown when the source omits it.
+    columns:
+      - name: day_utc
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+  - name: mart_event_type_hourly
+    description: Counts of retained observed event types by UTC archive hour.
+    columns:
+      - name: source_hour
+        data_tests: [not_null]
+      - name: event_type
+        data_tests: [not_null]
+      - name: events
+        data_tests: [not_null]
+  - name: mart_pipeline_health
+    description: Single-row publication, lag, gap, backlog, availability, and latest ingestion health summary.
+
+unit_tests:
+  - name: counting_actions_distinguishes_pr_merges
+    model: fact_repo_activity_hourly
+    given:
+      - input: ref('silver_events')
+        rows:
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: WatchEvent, action: started}
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: PullRequestEvent, action: closed, merged: true}
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: PullRequestEvent, action: closed, merged: false}
+          - {source_hour: "2026-12-15-07", repo_id: 42, event_type: PullRequestEvent, action: closed, merged: null}
+    expect:
+      rows:
+        - {source_hour: "2026-12-15-07", repo_id: 42, events: 4, star_events: 1, prs_closed: 3, prs_merge_status_unknown: 1, prs_merged: null}
