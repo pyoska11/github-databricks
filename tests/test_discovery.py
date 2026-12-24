@@ -1,14 +1,9 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
-from github_activity.ingest import (
-    coverage_summary,
-    discover,
-    next_gap_cursor,
-    scheduled_archive_hour,
-)
+from github_activity.ingest import coverage_summary, discover, scheduled_archive_hour
 
 
 class Result:
@@ -23,26 +18,23 @@ class Result:
 
 
 class Spark:
-    def __init__(self, recoverable=(), known=(), scheduled=None, cursor=None, replay=None):
+    def __init__(self, recoverable=(), scheduled=None, missing=None, replay=None):
         self.recoverable = recoverable
-        self.known = known
         self.scheduled = scheduled
-        self.cursor = cursor
+        self.missing = missing
         self.replay = replay
         self.statements = []
 
     def sql(self, statement, args):
         self.statements.append((statement, args))
-        if "SELECT cursor_hour" in statement:
-            return Result([SimpleNamespace(cursor_hour=self.cursor)] if self.cursor else [])
         if "SELECT status, checksum, published_checksum FROM" in statement:
             return Result([self.replay] if self.replay else [])
         if "SELECT status, checksum, published_checksum, next_attempt_at" in statement:
             return Result([self.scheduled] if self.scheduled else [])
         if "status IN" in statement:
             return Result([SimpleNamespace(source_hour=hour) for hour in self.recoverable])
-        if "SELECT source_hour FROM" in statement:
-            return Result([SimpleNamespace(source_hour=hour) for hour in self.known])
+        if "LEFT ANTI JOIN" in statement:
+            return Result([SimpleNamespace(source_hour=self.missing)] if self.missing else [])
         return Result([])
 
 
@@ -55,13 +47,14 @@ PUBLISHED = SimpleNamespace(
 )
 
 
-def test_stable_schedule_trigger_selects_latest_available_archive():
+def test_stable_schedule_trigger_prioritizes_newest_hour_before_recovery():
     assert scheduled_archive_hour("2026-12-15T15:50:00Z", 60) == "2026-12-15-13"
     assert scheduled_archive_hour("2026-12-15T15:50:00.000", 60) == "2026-12-15-13"
+    spark = Spark(recoverable=["2026-12-10-01"], missing="2026-12-10-00")
     assert discover(
-        Spark(cursor="2026-12-15-00"),
+        spark,
         "github_activity.dev",
-        "2026-12-15-00",
+        "2026-12-10-00",
         12,
         1,
         "",
@@ -69,13 +62,13 @@ def test_stable_schedule_trigger_selects_latest_available_archive():
         scheduled_time="2026-12-15T15:50:00Z",
         publication_lag_minutes=60,
     ) == ["2026-12-15-13"]
+    assert len(spark.statements) == 1
 
 
-def test_scheduled_run_skips_published_hour_and_recovers_oldest_durable_gap():
+def test_published_scheduled_hour_falls_back_to_due_ledger_recovery():
     spark = Spark(
         recoverable=["2026-12-10-01", "2026-12-14-08"],
         scheduled=PUBLISHED,
-        cursor="2026-12-10-00",
     )
     assert discover(
         spark,
@@ -90,30 +83,43 @@ def test_scheduled_run_skips_published_hour_and_recovers_oldest_durable_gap():
     assert len(spark.statements) == 2
 
 
-def test_scheduled_run_falls_back_to_missing_hour_from_durable_cursor():
-    spark = Spark(
-        known=["2026-12-15-08", "2026-12-15-10", "2026-12-15-11"],
-        scheduled=PUBLISHED,
-        cursor="2026-12-15-08",
-    )
+def test_gap_recovery_derives_first_missing_hour_from_bounded_project_window():
+    spark = Spark(scheduled=PUBLISHED, missing="2026-12-15-09")
     assert discover(
         spark,
         "github_activity.dev",
         "2026-12-15-00",
-        3,
+        1,
         1,
         "",
         NOW,
         scheduled_time="2026-12-15T15:50:00Z",
     ) == ["2026-12-15-09"]
+    statement, args = spark.statements[-1]
+    assert "sequence(" in statement and "LEFT ANTI JOIN" in statement
+    assert args["first"] == "2026-12-15-00"
+    assert args["last"] == "2026-12-15-13"
+    assert "ingestion_gap_state" not in statement
 
 
-def test_durable_cursor_recovers_never_attempted_gap_outside_lookback():
-    spark = Spark(
-        known=["2026-12-15-05", "2026-12-15-06"],
-        scheduled=PUBLISHED,
-        cursor="2026-12-15-04",
-    )
+def test_gap_scan_is_bounded_by_configured_start_hour_and_latest_finalized():
+    spark = Spark(missing="2026-12-15-10")
+    assert discover(
+        spark,
+        "github_activity.dev",
+        "2026-12-15-10",
+        12,
+        1,
+        "",
+        NOW,
+        recovery_mode="recover",
+    ) == ["2026-12-15-10"]
+    _, args = spark.statements[-1]
+    assert args == {"source": "opendigger", "first": "2026-12-15-10", "last": "2026-12-15-13"}
+
+
+def test_due_pending_recovery_prioritizes_oldest_row_outside_recent_window():
+    spark = Spark(recoverable=["2026-12-10-01", "2026-12-14-08"])
     assert discover(
         spark,
         "github_activity.dev",
@@ -122,14 +128,15 @@ def test_durable_cursor_recovers_never_attempted_gap_outside_lookback():
         1,
         "",
         NOW,
-        scheduled_time="2026-12-15T15:50:00Z",
-    ) == ["2026-12-15-04"]
+        recovery_mode="recover",
+    ) == ["2026-12-10-01"]
+    assert len(spark.statements) == 1
 
 
-def test_scheduled_run_defers_pending_hour_until_backoff_expires():
+def test_pending_scheduled_hour_waits_for_backoff_before_gap_recovery():
     spark = Spark(
-        known=["2026-12-15-14"],
-        cursor="2026-12-15-14",
+        recoverable=[],
+        missing=None,
         scheduled=SimpleNamespace(
             status="pending",
             checksum=None,
@@ -152,43 +159,11 @@ def test_scheduled_run_defers_pending_hour_until_backoff_expires():
     )
 
 
-def test_recovery_prioritizes_durable_old_pending_gap_outside_lookback():
-    spark = Spark(recoverable=["2026-12-10-01", "2026-12-14-08"], cursor="2026-12-15-00")
-    hours = discover(
-        spark,
-        "github_activity.dev",
-        "2026-12-15-00",
-        12,
-        1,
-        "",
-        NOW,
-        recovery_mode="recover",
-    )
-    assert hours == ["2026-12-10-01"]
-    assert len(spark.statements) == 1
-
-
-def test_recovery_discovers_only_one_missing_hour_inside_bounded_window():
-    spark = Spark(known=["2026-12-15-08", "2026-12-15-10"], cursor="2026-12-15-08")
-    hours = discover(
-        spark,
-        "github_activity.dev",
-        "2026-12-15-00",
-        4,
-        1,
-        "",
-        NOW,
-        recovery_mode="recover",
-    )
-    assert hours == ["2026-12-15-09"]
-
-
 def test_explicit_replay_is_noop_for_published_hour_and_force_recheck_redownloads():
     spark = Spark(replay=PUBLISHED)
     args = ("github_activity.dev", "2026-12-15-00", 12, 1, "2026-12-15-10", NOW)
     assert discover(spark, *args) == []
-    forced = Spark(replay=PUBLISHED)
-    assert discover(forced, *args, force_recheck=True) == ["2026-12-15-10"]
+    assert discover(Spark(replay=PUBLISHED), *args, force_recheck=True) == ["2026-12-15-10"]
 
 
 def test_explicit_replay_requires_finalized_hour():
@@ -199,7 +174,7 @@ def test_explicit_replay_requires_finalized_hour():
 def test_scheduled_expected_hour_must_not_exceed_latest_finalized_hour():
     with pytest.raises(ValueError, match="exceeds"):
         discover(
-            Spark(cursor="2026-12-15-00"),
+            Spark(),
             "github_activity.dev",
             "2026-12-15-00",
             12,
@@ -215,22 +190,6 @@ def test_discovery_keeps_the_one_archive_cap():
         discover(Spark(), "github_activity.dev", "2026-12-15-00", 12, 2, "", NOW)
 
 
-def test_next_gap_cursor_persists_oldest_never_attempted_hour():
-    latest = datetime(2026, 12, 15, 11, tzinfo=UTC)
-    assert next_gap_cursor(
-        "2026-12-15-03", "2026-12-15-00", latest, {"2026-12-15-03", "2026-12-15-04"}
-    ) == datetime(2026, 12, 15, 5, tzinfo=UTC)
-    assert next_gap_cursor(
-        "2026-12-15-10",
-        "2026-12-15-00",
-        latest,
-        {"2026-12-15-10", "2026-12-15-11"},
-    ) == datetime(2026, 12, 15, 12, tzinfo=UTC)
-    assert next_gap_cursor(
-        "2026-12-15-11", "2026-12-15-00", latest, {"2026-12-15-11"}
-    ) == latest + timedelta(hours=1)
-
-
 def test_coverage_summary_separates_published_pending_and_awaiting_hours():
     spark = Spark()
     spark.sql = lambda statement, args: Result(
@@ -238,8 +197,8 @@ def test_coverage_summary_separates_published_pending_and_awaiting_hours():
             SimpleNamespace(
                 source_hour="2026-12-15-07",
                 status="complete",
-                checksum="a" * 64,
-                published_checksum="a" * 64,
+                checksum="a",
+                published_checksum="a",
             ),
             SimpleNamespace(
                 source_hour="2026-12-15-08",
@@ -250,18 +209,17 @@ def test_coverage_summary_separates_published_pending_and_awaiting_hours():
             SimpleNamespace(
                 source_hour="2026-12-15-09",
                 status="complete",
-                checksum="b" * 64,
+                checksum="b",
                 published_checksum=None,
             ),
         ]
     )
-    summary = coverage_summary(
+    assert coverage_summary(
         spark,
         "github_activity.dev",
         "2026-12-15-07",
         datetime(2026, 12, 15, 10, tzinfo=UTC),
-    )
-    assert summary == {
+    ) == {
         "expected_hours": 4,
         "published_hours": 1,
         "missing_hours": 1,

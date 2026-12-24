@@ -59,12 +59,12 @@ def scheduled_archive_hour(trigger_time, publication_lag_minutes):
 def initialize(spark, target):
     spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {target}.ingestion_ledger (
-            source STRING NOT NULL, source_hour STRING NOT NULL, url STRING NOT NULL,
+            source STRING NOT NULL, source_hour STRING NOT NULL,
             status STRING NOT NULL, attempts INT NOT NULL, checksum STRING,
             published_checksum STRING, archive_path STRING, compressed_bytes BIGINT,
             source_rows BIGINT, bronze_rows BIGINT, quarantine_rows BIGINT,
             event_counts MAP<STRING, BIGINT>, run_id STRING, error_category STRING,
-            error_message STRING, started_at TIMESTAMP, completed_at TIMESTAMP,
+            completed_at TIMESTAMP,
             updated_at TIMESTAMP, published_at TIMESTAMP, duration_seconds DOUBLE,
             next_attempt_at TIMESTAMP
         ) USING DELTA
@@ -83,22 +83,9 @@ def initialize(spark, target):
         ) USING DELTA
     """)
     spark.sql(f"""
-        CREATE TABLE IF NOT EXISTS {target}.transform_batches (
-            batch_id STRING NOT NULL, run_id STRING, status STRING NOT NULL,
-            item_count INT, created_at TIMESTAMP, validated_at TIMESTAMP,
-            published_at TIMESTAMP, error_message STRING
-        ) USING DELTA
-    """)
-    spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {target}.transform_batch_items (
-            batch_id STRING NOT NULL, source STRING NOT NULL, source_hour STRING NOT NULL,
-            checksum STRING NOT NULL, validated BOOLEAN NOT NULL, published BOOLEAN NOT NULL,
-            created_at TIMESTAMP, published_at TIMESTAMP
-        ) USING DELTA
-    """)
-    spark.sql(f"""
-        CREATE TABLE IF NOT EXISTS {target}.ingestion_gap_state (
-            source STRING NOT NULL, cursor_hour STRING NOT NULL, updated_at TIMESTAMP
+            batch_id STRING NOT NULL, source_hour STRING NOT NULL,
+            checksum STRING NOT NULL, status STRING NOT NULL, created_at TIMESTAMP
         ) USING DELTA
     """)
     # Published analytics resolve visibility from the atomic ledger publication state.
@@ -107,7 +94,8 @@ def initialize(spark, target):
     # even while a newer archive is pending or a correction fails.
     spark.sql(f"""
         CREATE VIEW IF NOT EXISTS {target}.publication_scope AS
-        SELECT source, source_hour, published_checksum
+        SELECT source, source_hour, published_checksum,
+               CAST(NULL AS STRING) AS batch_id, false AS is_batch_item
         FROM {target}.ingestion_ledger
         WHERE source = 'opendigger' AND published_checksum IS NOT NULL
     """)
@@ -128,71 +116,6 @@ def scheduled_hour_needs_attempt(spark, target, hour, now):
     if row.status == "complete" and row.checksum is not None:
         return False
     return row.next_attempt_at is None or row.next_attempt_at.replace(tzinfo=UTC) <= now
-
-
-def gap_cursor(spark, target, start_hour):
-    row = spark.sql(
-        f"""
-            SELECT cursor_hour
-            FROM {target}.ingestion_gap_state
-            WHERE source = :source
-            LIMIT 1
-        """,
-        args={"source": SOURCE},
-    ).first()
-    if row is not None and row.cursor_hour:
-        return hour_key(row.cursor_hour)
-    return hour_key(start_hour)
-
-
-def next_gap_cursor(cursor_hour, start_hour, latest_finalized, known_hours):
-    first = max(hour_key(cursor_hour), hour_key(start_hour))
-    if first > latest_finalized:
-        return first
-    current = first
-    while current <= latest_finalized and current.strftime(HOUR_FORMAT) in known_hours:
-        current += timedelta(hours=1)
-    return current
-
-
-def advance_gap_cursor(spark, target, start_hour, latest_finalized):
-    cursor = gap_cursor(spark, target, start_hour)
-    first = max(cursor, hour_key(start_hour))
-    if first <= latest_finalized:
-        known = {
-            row.source_hour
-            for row in spark.sql(
-                f"""
-                SELECT source_hour FROM {target}.ingestion_ledger
-                WHERE source = :source AND source_hour >= :first AND source_hour <= :last
-            """,
-                args={
-                    "source": SOURCE,
-                    "first": first.strftime(HOUR_FORMAT),
-                    "last": latest_finalized.strftime(HOUR_FORMAT),
-                },
-            ).collect()
-        }
-    else:
-        known = set()
-    next_cursor = next_gap_cursor(
-        cursor.strftime(HOUR_FORMAT),
-        start_hour,
-        latest_finalized,
-        known,
-    ).strftime(HOUR_FORMAT)
-    spark.sql(
-        f"""
-        MERGE INTO {target}.ingestion_gap_state AS state
-        USING (SELECT :source AS source) AS input
-        ON state.source = input.source
-        WHEN MATCHED THEN UPDATE SET cursor_hour = :cursor, updated_at = current_timestamp()
-        WHEN NOT MATCHED THEN INSERT (source, cursor_hour, updated_at)
-        VALUES (:source, :cursor, current_timestamp())
-        """,
-        args={"source": SOURCE, "cursor": next_cursor},
-    )
-    return next_cursor
 
 
 def coverage_summary(spark, target, start_hour, latest_finalized):
@@ -331,33 +254,34 @@ def discover(
     if recoverable:
         return list(dict.fromkeys(recoverable))[:limit]
 
-    # Durable gap cursor keeps never-attempted hours recoverable after long downtime.
-    cursor = gap_cursor(spark, target, start_hour)
-    first = max(first_allowed, cursor)
-    if first > latest_finalized:
+    # Derive never-attempted gaps from the configured project start through the latest
+    # finalized hour. This bounded date window replaces the separate durable gap cursor.
+    if first_allowed > latest_finalized:
         return []
-    known = {
-        row.source_hour
-        for row in spark.sql(
-            f"""
-            SELECT source_hour FROM {target}.ingestion_ledger
-            WHERE source = :source AND source_hour >= :first AND source_hour <= :last
+    gap = spark.sql(
+        f"""
+        WITH expected AS (
+            SELECT explode(sequence(
+                to_timestamp(:first, 'yyyy-MM-dd-HH'),
+                to_timestamp(:last, 'yyyy-MM-dd-HH'),
+                INTERVAL 1 HOUR
+            )) AS expected_hour
+        )
+        SELECT date_format(expected.expected_hour, 'yyyy-MM-dd-HH') AS source_hour
+        FROM expected
+        LEFT ANTI JOIN {target}.ingestion_ledger AS ledger
+          ON ledger.source = :source
+         AND ledger.source_hour = date_format(expected.expected_hour, 'yyyy-MM-dd-HH')
+        ORDER BY expected.expected_hour
+        LIMIT {limit}
         """,
-            args={
-                "source": SOURCE,
-                "first": first.strftime(HOUR_FORMAT),
-                "last": latest_finalized.strftime(HOUR_FORMAT),
-            },
-        ).collect()
-    }
-    eligible = []
-    current = first
-    while current <= latest_finalized:
-        hour = current.strftime(HOUR_FORMAT)
-        if hour not in known:
-            eligible.append(hour)
-        current += timedelta(hours=1)
-    return eligible[:limit]
+        args={
+            "source": SOURCE,
+            "first": first_allowed.strftime(HOUR_FORMAT),
+            "last": latest_finalized.strftime(HOUR_FORMAT),
+        },
+    ).first()
+    return [gap.source_hour] if gap else []
 
 
 def write_bronze(spark, target, hour, archive):
@@ -469,7 +393,7 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False, valid
                 spark.sql(
                     f"""
                     UPDATE {target}.ingestion_ledger
-                    SET error_category = :category, error_message = :message,
+                    SET error_category = :category,
                         updated_at = current_timestamp()
                     WHERE source = :source AND source_hour = :hour
                     """,
@@ -477,7 +401,6 @@ def ingest(spark, target, hour, run_id, replay=False, force_recheck=False, valid
                         "source": SOURCE,
                         "hour": hour,
                         "category": category,
-                        "message": str(error)[:1000],
                     },
                 )
             return {
@@ -541,7 +464,15 @@ def _record_downloaded_archive(
 
 
 def _start_attempt(spark, target, hour, run_id):
-    keys = {"source": SOURCE, "hour": hour, "run_id": run_id, "url": archive_url(hour)}
+    keys = {"source": SOURCE, "hour": hour, "run_id": run_id}
+    columns = {field.name for field in spark.table(f"{target}.ingestion_ledger").schema.fields}
+    if "url" in columns:
+        keys["url"] = archive_url(hour)
+        insert_columns = "source, source_hour, url, status, attempts, run_id, updated_at"
+        insert_values = ":source, :hour, :url, 'running', 1, :run_id, current_timestamp()"
+    else:
+        insert_columns = "source, source_hour, status, attempts, run_id, updated_at"
+        insert_values = ":source, :hour, 'running', 1, :run_id, current_timestamp()"
     with pipeline_lock(spark, target, f"ingest-start-{hour}"):
         spark.sql(
             f"""
@@ -549,12 +480,12 @@ def _start_attempt(spark, target, hour, run_id):
             USING (SELECT :source AS source, :hour AS source_hour) AS input
             ON ledger.source = input.source AND ledger.source_hour = input.source_hour
             WHEN MATCHED THEN UPDATE SET status = 'running', attempts = ledger.attempts + 1,
-                run_id = :run_id, started_at = current_timestamp(), updated_at = current_timestamp(),
-                error_category = NULL, error_message = NULL, duration_seconds = NULL,
+                run_id = :run_id, updated_at = current_timestamp(),
+                error_category = NULL, duration_seconds = NULL,
                 completed_at = NULL, next_attempt_at = NULL
             WHEN NOT MATCHED THEN INSERT
-                (source, source_hour, url, status, attempts, run_id, started_at, updated_at)
-            VALUES (:source, :hour, :url, 'running', 1, :run_id, current_timestamp(), current_timestamp())
+                ({insert_columns})
+            VALUES ({insert_values})
         """,
             args=keys,
         )
@@ -566,7 +497,7 @@ def _record_failure(spark, target, hour, error, started):
         spark.sql(
             f"""
             UPDATE {target}.ingestion_ledger
-            SET status = :status, error_category = :category, error_message = :message,
+            SET status = :status, error_category = :category,
                 duration_seconds = :duration, updated_at = current_timestamp(),
                 next_attempt_at = timestampadd(SECOND,
                     CAST(LEAST(3600, GREATEST(
@@ -579,7 +510,6 @@ def _record_failure(spark, target, hour, error, started):
                 "source": SOURCE,
                 "hour": hour,
                 "category": category,
-                "message": str(error)[:1000],
                 "status": "pending" if category == "not_published" else "failed",
                 "duration": time.monotonic() - started,
             },

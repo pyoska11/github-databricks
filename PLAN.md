@@ -190,3 +190,14 @@ Execute phases in order, starting with capability checks and the one-hour benchm
 - [ ] Recheck delayed query-history and billing frontiers; observed query-history rows were incomplete and no per-run warehouse DBU can be attributed. The active scheduled soak remains unchanged; do not deploy this branch to the running jobs until the soak finishes.
 - [x] Drop only the temporary `github_activity.dev_elementary_verify` and `github_activity.dev_elementary_verify_elementary` schemas after capturing reports. Verify both names are absent; no other schemas or catalogs were targeted.
 - [x] Push integration commit `5bb6e3c` and verify GitHub Actions: push run `51627751445` and PR run `51627757899` both passed. PR #1 remains open/unmerged; active soak jobs were not redeployed.
+
+### PR #1 metadata reduction follow-up (review comment `8040139193`)
+
+- [x] Add `dbt deps` to the existing native dbt task before its single business build; no DAG node added.
+- [x] Fix the clean-main-schema dbt dependency by using a published-only bootstrap branch; initialize candidate scope in `prepare_batch` and fence the batch from the consolidated scope relation.
+- [x] Remove cursor state/functions, new batch-header creation/read, candidate owner and candidate-items physical snapshots. Consolidate lifecycle per hour and candidate state into one frozen scope relation. Keep the cross-job lease for correctness.
+- [x] Add compatibility status migration without dropping live legacy relations. Audit ledger fields and reduce the new schema from 22 to 19 columns.
+- [x] Validate local code: Ruff lint/format, 64 pytest cases, dbt coverage (10 models/34 data tests/5 unit tests), and dev/prod bundle validation.
+- [x] Validate consolidated dbt build on a stable isolated real-data snapshot: 52/52 including hooks; execute old-to-new batch status migration SQL in an isolated schema; benchmark bounded anti-join at 1.655s for the project window and 1.993s for a synthetic 100,000-hour range (client wall only).
+- [ ] Deploy and verify clean bootstrap/replay/correction/failure-repair/retention in native Lakeflow, compare native query count/DBU and verify Dashboard/Genie after the code change. The dev soak remains active, so deployment is deferred; no production or Olist changes.
+- [ ] After the soak, snapshot legacy metadata, deploy with rollback, verify no readers, and only then remove obsolete dev relations. PR remains open and unmerged.

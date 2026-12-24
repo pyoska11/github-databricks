@@ -52,10 +52,8 @@ candidates = spark.sql(f"""
       AND NOT EXISTS (
           SELECT 1
           FROM {target}.transform_batch_items AS item
-          JOIN {target}.transform_batches AS batch
-            ON batch.batch_id = item.batch_id
           WHERE item.source_hour = ledger.source_hour
-            AND batch.status IN ('preparing', 'validated')
+            AND item.status IN ('preparing', 'validated')
       )
     ORDER BY ledger.completed_at
     LIMIT {max_retire_hours}
@@ -82,7 +80,7 @@ for row in candidates:
         target,
         f"retention-{run_id or 'run'}-{row.source_hour}",
         wait_seconds=60,
-        lease_seconds=180,
+        lease_seconds=900,
     ):
         still_eligible = spark.sql(
             f"""
@@ -98,10 +96,8 @@ for row in candidates:
               AND NOT EXISTS (
                   SELECT 1
                   FROM {target}.transform_batch_items AS item
-                  JOIN {target}.transform_batches AS batch
-                    ON batch.batch_id = item.batch_id
                   WHERE item.source_hour = ledger.source_hour
-                    AND batch.status IN ('preparing', 'validated')
+                    AND item.status IN ('preparing', 'validated')
               )
             LIMIT 1
             """,

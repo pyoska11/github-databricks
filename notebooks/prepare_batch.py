@@ -6,7 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.cwd().parent / "src"))
 
-from github_activity.batch import BATCH_ID, CHECKSUM, batch_id_for_run, drop_relation
+from github_activity.batch import (
+    BATCH_ID,
+    CHECKSUM,
+    batch_id_for_run,
+    drop_relation,
+    ensure_batch_state,
+)
 from github_activity.guard import enforce_schedule_guard
 from github_activity.ingest import candidate_schema, initialize, namespace
 from github_activity.lock import pipeline_lock
@@ -80,71 +86,53 @@ with pipeline_lock(
     target,
     f"prepare-{batch_id}",
     wait_seconds=120,
-    lease_seconds=300,
+    lease_seconds=1800,
 ):
+    legacy_item_columns = ensure_batch_state(spark, target)
     active = spark.sql(
         f"""
-        SELECT batch_id FROM {target}.transform_batches
+        SELECT batch_id FROM {target}.transform_batch_items
         WHERE status IN ('preparing', 'validated') AND batch_id != '{batch_id}'
-        ORDER BY created_at DESC LIMIT 1
+        GROUP BY batch_id ORDER BY max(created_at) DESC LIMIT 1
         """
     ).first()
     if active:
         superseded_batch = active.batch_id
     spark.sql(
         f"""
-        UPDATE {target}.transform_batches
-        SET status = 'failed', error_message = 'Superseded by batch {batch_id}'
+        UPDATE {target}.transform_batch_items
+        SET status = 'failed'
         WHERE batch_id != '{batch_id}' AND status IN ('preparing', 'validated')
         """
     )
 
-    # Fail closed: invalidate the fixed candidate schema before overwriting any artifact.
-    spark.sql(
-        f"""
-        CREATE OR REPLACE TABLE {candidate}.candidate_owner AS
-        SELECT CAST(NULL AS STRING) AS batch_id, CAST(NULL AS STRING) AS run_id,
-               CAST(NULL AS INT) AS item_count, CAST(NULL AS TIMESTAMP) AS prepared_at
-        WHERE 1 = 0
-        """
-    )
     spark.sql(f"DELETE FROM {target}.transform_batch_items WHERE batch_id = '{batch_id}'")
-    spark.sql(f"DELETE FROM {target}.transform_batches WHERE batch_id = '{batch_id}'")
-    spark.sql(
-        f"""
-        INSERT INTO {target}.transform_batches
-          (batch_id, run_id, status, item_count, created_at)
-        VALUES ('{batch_id}', '{run_id}', 'preparing', {len(pending)}, current_timestamp())
-        """
+    source_column = ", source" if "source" in legacy_item_columns else ""
+    source_value = ", 'opendigger'" if "source" in legacy_item_columns else ""
+    legacy_flag_columns = (
+        ", validated, published" if {"validated", "published"}.issubset(legacy_item_columns) else ""
     )
+    legacy_flag_values = ", false, false" if legacy_flag_columns else ""
     values = ",\n            ".join(
-        f"('{batch_id}', 'opendigger', '{item['source_hour']}', "
-        f"'{item['checksum']}', false, false, current_timestamp())"
+        f"('{batch_id}'{source_value}, '{item['source_hour']}', '{item['checksum']}', "
+        f"'preparing', current_timestamp(){legacy_flag_values})"
         for item in pending
     )
     spark.sql(
         f"""
         INSERT INTO {target}.transform_batch_items
-          (batch_id, source, source_hour, checksum, validated, published, created_at)
+          (batch_id{source_column}, source_hour, checksum, status, created_at{legacy_flag_columns})
         VALUES
             {values}
         """
     )
-    # Freeze both candidate inputs as tables so later ingest or batch runs cannot change them.
-    drop_relation(spark, f"{candidate}.batch_items")
-    spark.sql(
-        f"""
-        CREATE OR REPLACE TABLE {candidate}.batch_items AS
-        SELECT source_hour, checksum
-        FROM {target}.transform_batch_items
-        WHERE batch_id = '{batch_id}'
-        """
-    )
+    # One frozen candidate scope carries both published visibility and current batch membership.
     drop_relation(spark, f"{candidate}.publication_scope")
     spark.sql(
         f"""
         CREATE OR REPLACE TABLE {candidate}.publication_scope AS
-        SELECT 'opendigger' AS source, source_hour, published_checksum
+        SELECT '{batch_id}' AS batch_id, source, source_hour, published_checksum,
+               false AS is_batch_item
         FROM {target}.ingestion_ledger
         WHERE source = 'opendigger' AND published_checksum IS NOT NULL
           AND source_hour NOT IN (
@@ -152,7 +140,8 @@ with pipeline_lock(
               WHERE batch_id = '{batch_id}'
           )
         UNION ALL
-        SELECT 'opendigger' AS source, source_hour, checksum AS published_checksum
+        SELECT '{batch_id}' AS batch_id, 'opendigger' AS source, source_hour,
+               checksum AS published_checksum, true AS is_batch_item
         FROM {target}.transform_batch_items
         WHERE batch_id = '{batch_id}'
         """
@@ -167,13 +156,6 @@ with pipeline_lock(
         )
     else:
         spark.sql(f"DROP TABLE IF EXISTS {candidate}.silver_observations")
-    spark.sql(
-        f"""
-        CREATE OR REPLACE TABLE {candidate}.candidate_owner AS
-        SELECT '{batch_id}' AS batch_id, '{run_id}' AS run_id,
-               {len(pending)} AS item_count, current_timestamp() AS prepared_at
-        """
-    )
 
 hours = [item["source_hour"] for item in pending]
 dbutils.jobs.taskValues.set(key="has_work", value="true")

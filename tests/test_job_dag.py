@@ -46,8 +46,9 @@ def test_transform_uses_one_business_dbt_build_and_blocks_publish_on_failure():
     assert dbt["dbt_task"]["catalog"] == "${var.catalog}"
     assert dbt["dbt_task"]["warehouse_id"] == "${var.warehouse_id}"
     commands = dbt["dbt_task"]["commands"]
-    assert len(commands) == 1
-    command = commands[0]
+    assert commands[0] == "dbt deps"
+    assert len(commands) == 2
+    command = commands[1]
     assert command.startswith("dbt build ")
     assert "--exclude package:elementary" in command
     for expected in (
@@ -147,20 +148,22 @@ def test_compact_notebooks_preserve_inline_safeguards_and_frozen_candidate_contr
     assert "validate_ingested(" in ingest
     prepare = (ROOT / "notebooks/prepare_batch.py").read_text()
     assert "enforce_schedule_guard(" in prepare
-    assert "candidate_owner" in prepare
+    assert "candidate_owner" not in prepare
+    assert "ensure_batch_state(spark, target)" in prepare
     assert "drop_relation(" in prepare
     assert "CREATE OR REPLACE TABLE {candidate}.publication_scope AS" in prepare
+    assert ".batch_items" not in prepare
     assert "CREATE OR REPLACE VIEW {candidate}.publication_scope" not in prepare
     assert "pipeline_lock(" in prepare
     publish = (ROOT / "notebooks/publish.py").read_text()
     assert "pipeline_lock(" in publish
-    assert "validate_candidate_owner(" in publish
+    assert "validate_candidate_batch(" in publish
     assert "validate_scope_snapshot(" in publish
     assert "validate_candidate_rows(" in publish
     assert publish.index("pipeline_lock(") < publish.index("MERGE INTO {target}.ingestion_ledger")
     retain = (ROOT / "notebooks/retain.py").read_text()
     assert "pipeline_lock(" in retain
-    assert "batch.status IN ('preparing', 'validated')" in retain
+    assert "item.status IN ('preparing', 'validated')" in retain
     bundle = yaml.safe_load((ROOT / "resources/job.yml").read_text())
     maintenance = bundle["resources"]["jobs"]["github_activity_maintenance"]
     defaults = {item["name"]: item["default"] for item in maintenance["parameters"]}

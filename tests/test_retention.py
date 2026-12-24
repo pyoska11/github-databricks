@@ -124,7 +124,7 @@ def test_retention_previews_by_default_without_changing_files_or_tables(tmp_path
     assert len(statements) == 1
     assert "LIMIT 200" in statements[0][0]
     assert "NOT EXISTS" in statements[0][0]
-    assert "batch.status IN ('preparing', 'validated')" in statements[0][0]
+    assert "item.status IN ('preparing', 'validated')" in statements[0][0]
     assert not lock_initialized and not lock_calls
     assert archive.exists() and obsolete.exists() and unrelated.exists()
 

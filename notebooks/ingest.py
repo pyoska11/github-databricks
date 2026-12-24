@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path.cwd().parent / "src"))
 
 from github_activity.guard import enforce_schedule_guard
 from github_activity.ingest import (
-    advance_gap_cursor,
     coverage_summary,
     discover,
     finalized_hour,
@@ -92,12 +91,6 @@ validation["validated_hours"] = [
 validation["pending_hours"] = [
     result["source_hour"] for result in results if result["status"] == "pending"
 ]
-advance_gap_cursor(
-    spark,
-    target,
-    dbutils.widgets.get("start_hour"),
-    latest_finalized,
-)
 after = coverage_summary(
     spark,
     target,

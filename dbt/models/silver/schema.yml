@@ -76,9 +76,9 @@ unit_tests:
         rows:
           - {source: "opendigger", source_hour: "2026-12-15-07", checksum: "a", published_checksum: "a", status: "complete"}
           - {source: "opendigger", source_hour: "2026-12-15-08", checksum: "b", published_checksum: "a", status: "complete"}
-      - input: source('publication', 'batch_items')
+      - input: source('publication', 'publication_scope')
         rows:
-          - {source_hour: "2026-12-15-08", checksum: "b"}
+          - {source_hour: "2026-12-15-08", published_checksum: "b", is_batch_item: true}
     expect:
       rows:
         - {source_hour: "2026-12-15-08", checksum: "b", event_id: "2"}

@@ -1,6 +1,7 @@
 with batch as (
-    select source_hour, checksum
+    select source_hour, published_checksum as checksum
     from {{ source('publication', 'batch_items') }}
+    where is_batch_item = true
 ),
 scope as (
     select source_hour, published_checksum

@@ -85,13 +85,14 @@ def main():
     dbt_task = dbt_tasks[0]
     commands = dbt_task["dbt_task"]["commands"]
     if (
-        len(commands) != 1
-        or not commands[0].startswith("dbt build ")
-        or "--select" in commands[0]
-        or "--exclude package:elementary" not in commands[0]
+        len(commands) != 2
+        or commands[0] != "dbt deps"
+        or not commands[1].startswith("dbt build ")
+        or "--select" in commands[1]
+        or "--exclude package:elementary" not in commands[1]
     ):
-        raise SystemExit("Expected one native business build excluding Elementary package models")
-    command = commands[0]
+        raise SystemExit("Expected locked dependency resolution then one business dbt build")
+    command = commands[1]
     for expected in (
         "coverage_start",
         "archive_publication_lag_minutes",

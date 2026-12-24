@@ -6,7 +6,13 @@ import requests
 
 from github_activity import ingest as ingest_module
 from github_activity.archive import Archive
-from github_activity.ingest import _write_and_complete, ingest, initialize, validate_ingested
+from github_activity.ingest import (
+    _start_attempt,
+    _write_and_complete,
+    ingest,
+    initialize,
+    validate_ingested,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +61,29 @@ def test_initialize_adds_backoff_column_only_when_missing():
     assert alters == [
         "ALTER TABLE github_activity.dev.ingestion_ledger ADD COLUMNS (next_attempt_at TIMESTAMP)"
     ]
+    ledger = next(
+        statement
+        for statement in spark.statements
+        if "CREATE TABLE IF NOT EXISTS github_activity.dev.ingestion_ledger" in statement
+    )
+    assert all(removed not in ledger for removed in ("url STRING", "error_message", "started_at"))
+
+
+@pytest.mark.parametrize(
+    "columns,expects_url",
+    [
+        (["source", "source_hour", "status", "attempts", "run_id"], False),
+        (["source", "source_hour", "url", "status", "attempts", "run_id"], True),
+    ],
+)
+def test_start_attempt_supports_compact_and_legacy_ledger(columns, expects_url):
+    spark = Spark(columns)
+    _start_attempt(spark, "github_activity.dev", "2026-12-15-07", "123")
+    statement, args = spark.calls[-1]
+    assert ("url" in args) is expects_url
+    assert ("source_hour, url," in statement) is expects_url
+    if expects_url:
+        assert args["url"].endswith("2026-12-15-7.json.gz")
 
 
 def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published_scope():
@@ -63,9 +92,7 @@ def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published
     joined = "\n".join(spark.statements)
     assert not any("ALTER TABLE" in statement for statement in spark.statements)
     for table in (
-        "transform_batches",
         "transform_batch_items",
-        "ingestion_gap_state",
         "publication_scope",
         "pipeline_lock",
     ):
@@ -74,6 +101,9 @@ def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published
     assert "CREATE VIEW IF NOT EXISTS" in scope
     assert "published_checksum IS NOT NULL" in scope
     assert "status = 'complete'" not in scope
+    assert "false AS is_batch_item" in scope
+    assert not any("ingestion_gap_state" in statement for statement in spark.statements)
+    assert not any("transform_batches" in statement for statement in spark.statements)
     assert not any(".batch_items" in statement for statement in spark.statements)
 
 

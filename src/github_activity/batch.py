@@ -29,6 +29,44 @@ def drop_relation(spark, fqn):
         spark.sql(f"DROP VIEW IF EXISTS {fqn}")
 
 
+def ensure_batch_state(spark, target):
+    """Upgrade legacy batch items in place to the single batch/hour lifecycle relation."""
+    table = f"{target}.transform_batch_items"
+    columns = {field.name for field in spark.table(table).schema.fields}
+    missing = []
+    for name, data_type in (("status", "STRING"),):
+        if name not in columns:
+            missing.append(f"{name} {data_type}")
+    if missing:
+        spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({', '.join(missing)})")
+    if "status" not in columns:
+        legacy_header = f"{target}.transform_batches"
+        header_exists = bool(
+            spark.sql(f"SHOW TABLES IN {target} LIKE 'transform_batches'").collect()
+        )
+        if header_exists and {"validated", "published"}.issubset(columns):
+            spark.sql(f"""
+                MERGE INTO {table} AS item
+                USING (
+                    SELECT old.batch_id, old.source_hour, header.status AS batch_status,
+                           old.validated, old.published
+                    FROM {table} AS old
+                    LEFT JOIN {legacy_header} AS header ON header.batch_id = old.batch_id
+                ) AS legacy
+                ON item.batch_id = legacy.batch_id AND item.source_hour = legacy.source_hour
+                WHEN MATCHED THEN UPDATE SET
+                    item.status = CASE
+                        WHEN legacy.batch_status = 'failed' THEN 'failed'
+                        WHEN legacy.published THEN 'published'
+                        WHEN legacy.validated THEN 'validated'
+                        ELSE coalesce(legacy.batch_status, 'preparing')
+                    END
+            """)
+        else:
+            spark.sql(f"UPDATE {table} SET status = 'preparing' WHERE status IS NULL")
+    return columns
+
+
 def validate_snapshot(items, ledger_rows):
     """Return a stable list of (hour, checksum) pairs or raise on snapshot drift."""
     pairs = []
@@ -51,9 +89,9 @@ def validate_snapshot(items, ledger_rows):
     return pairs
 
 
-def validate_candidate_owner(owner_rows, expected_batch):
-    """Reject stale repairs when a later prepare replaced the fixed candidate schema."""
-    if len(owner_rows) != 1 or owner_rows[0] != expected_batch:
+def validate_candidate_batch(batch_rows, expected_batch):
+    """Reject stale repairs when a later prepare replaced the frozen candidate scope."""
+    if len(batch_rows) != 1 or batch_rows[0] != expected_batch:
         raise ValueError(f"Fixed candidate schema no longer belongs to batch {expected_batch}")
     return expected_batch
 

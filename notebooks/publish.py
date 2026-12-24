@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path.cwd().parent / "src"))
 
 from github_activity.batch import (
     BATCH_ID,
-    validate_candidate_owner,
+    validate_candidate_batch,
     validate_candidate_rows,
     validate_scope_snapshot,
     validate_snapshot,
@@ -36,26 +36,16 @@ if not BATCH_ID.fullmatch(batch_id or ""):
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
 
-def load_batch():
-    return spark.sql(
-        f"""
-        SELECT batch_id, status, item_count FROM {target}.transform_batches
-        WHERE batch_id = '{batch_id}' LIMIT 1
-        """
-    ).first()
-
-
 def load_items():
     return [
         {
             "source_hour": row.source_hour,
             "checksum": row.checksum,
-            "validated": row.validated,
-            "published": row.published,
+            "status": row.status,
         }
         for row in spark.sql(
             f"""
-            SELECT source_hour, checksum, validated, published
+            SELECT source_hour, checksum, status
             FROM {target}.transform_batch_items
             WHERE batch_id = '{batch_id}'
             ORDER BY source_hour
@@ -85,27 +75,28 @@ def load_ledger(items):
     return rows
 
 
-def check_candidate_identity(batch, items):
-    owner_rows = [
+def check_candidate_identity(items):
+    batch_rows = [
         row.batch_id
-        for row in spark.sql(f"SELECT batch_id FROM {candidate}.candidate_owner").collect()
+        for row in spark.sql(
+            f"SELECT DISTINCT batch_id FROM {candidate}.publication_scope WHERE batch_id IS NOT NULL"
+        ).collect()
     ]
-    validate_candidate_owner(owner_rows, batch_id)
+    validate_candidate_batch(batch_rows, batch_id)
     candidate_items = {
-        (row.source_hour, row.checksum)
+        (row.source_hour, row.published_checksum)
         for row in spark.sql(
             f"""
-            SELECT source_hour, checksum FROM {candidate}.batch_items
+            SELECT source_hour, published_checksum FROM {candidate}.publication_scope
+            WHERE is_batch_item = true
             """
         ).collect()
     }
     expected_items = {(item["source_hour"], item["checksum"]) for item in items}
     if candidate_items != expected_items:
-        raise ValueError("Candidate batch_items table does not match the frozen batch")
-    if batch is None or batch.status not in {"preparing", "validated"}:
+        raise ValueError("Candidate batch scope does not match the frozen batch rows")
+    if not items or any(item["status"] not in {"preparing", "validated"} for item in items):
         raise ValueError(f"Transform batch is not ready for publication: {batch_id}")
-    if not items or len(items) != batch.item_count:
-        raise ValueError("Transform batch items do not match the batch header")
 
 
 def check_scope_snapshot(items):
@@ -136,7 +127,7 @@ def candidate_validation_rows(items):
     rows = spark.sql(
         f"""
         WITH batch AS (
-            SELECT item.source_hour, item.checksum, item.validated, item.published,
+            SELECT item.source_hour, item.checksum, item.status,
                    ledger.status AS ledger_status, ledger.checksum AS ledger_checksum,
                    ledger.bronze_rows, ledger.quarantine_rows
             FROM {target}.transform_batch_items AS item
@@ -179,6 +170,7 @@ def candidate_validation_rows(items):
               ON scope.source = 'opendigger'
              AND scope.source_hour = batch.source_hour
              AND scope.published_checksum = batch.checksum
+             AND scope.is_batch_item = true
             GROUP BY batch.source_hour
         ),
         leaked AS (
@@ -190,7 +182,7 @@ def candidate_validation_rows(items):
              AND events.checksum = scope.published_checksum
             WHERE events.checksum IS NOT NULL AND scope.source_hour IS NULL
         )
-        SELECT batch.source_hour, batch.checksum, batch.validated, batch.published,
+        SELECT batch.source_hour, batch.checksum, batch.status,
                batch.ledger_status, batch.ledger_checksum, batch.bronze_rows,
                batch.quarantine_rows, coalesce(coverage.validated, false) AS coverage_validated,
                coalesce(observations.observations, 0) AS observations,
@@ -211,10 +203,10 @@ def candidate_validation_rows(items):
     return rows
 
 
-def validate_candidate(batch, items):
+def validate_candidate(items):
     if not BATCH_ID.fullmatch(batch_id):
         raise ValueError("Unsupported transform batch ID")
-    check_candidate_identity(batch, items)
+    check_candidate_identity(items)
     ledger_rows = load_ledger(items)
     validate_snapshot(items, ledger_rows)
     check_scope_snapshot(items)
@@ -253,15 +245,22 @@ with pipeline_lock(
     target,
     f"publish-{batch_id}",
     wait_seconds=300,
-    lease_seconds=900,
+    lease_seconds=1800,
 ):
     # Revalidate and copy candidate rows only after acquiring the writer lease. Prepare
     # uses the same lease when replacing the fixed candidate schema, and ingest/rechecks
     # use it for every ledger mutation, so no candidate, ledger or checksum can change
     # between validation, the candidate merge and the atomic visibility MERGE.
-    batch = load_batch()
     items = load_items()
-    reconciled = validate_candidate(batch, items)
+    reconciled = validate_candidate(items)
+    item_columns = {
+        field.name for field in spark.table(f"{target}.transform_batch_items").schema.fields
+    }
+    legacy_validated = ", validated = true" if "validated" in item_columns else ""
+    legacy_published = ", published = true" if "published" in item_columns else ""
+    legacy_published_at = (
+        ", published_at = current_timestamp()" if "published_at" in item_columns else ""
+    )
 
     # Candidate rows are merged before visibility changes; they remain invisible until the
     # atomic ledger publication flips published_checksum for every batch hour.
@@ -306,14 +305,7 @@ with pipeline_lock(
     spark.sql(
         f"""
         UPDATE {target}.transform_batch_items
-        SET validated = true
-        WHERE batch_id = '{batch_id}'
-        """
-    )
-    spark.sql(
-        f"""
-        UPDATE {target}.transform_batches
-        SET status = 'validated', validated_at = coalesce(validated_at, current_timestamp())
+        SET status = 'validated'{legacy_validated}
         WHERE batch_id = '{batch_id}'
         """
     )
@@ -324,7 +316,7 @@ with pipeline_lock(
         USING (
             SELECT item.source_hour, item.checksum
             FROM {target}.transform_batch_items AS item
-            WHERE item.batch_id = '{batch_id}' AND item.validated = true
+            WHERE item.batch_id = '{batch_id}' AND item.status = 'validated'
         ) AS batch
         ON ledger.source = 'opendigger'
            AND ledger.source_hour = batch.source_hour
@@ -353,14 +345,7 @@ with pipeline_lock(
     spark.sql(
         f"""
         UPDATE {target}.transform_batch_items
-        SET published = true, published_at = current_timestamp()
-        WHERE batch_id = '{batch_id}'
-        """
-    )
-    spark.sql(
-        f"""
-        UPDATE {target}.transform_batches
-        SET status = 'published', published_at = current_timestamp()
+        SET status = 'published'{legacy_published}{legacy_published_at}
         WHERE batch_id = '{batch_id}'
         """
     )

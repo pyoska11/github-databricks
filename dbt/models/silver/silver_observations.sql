@@ -21,9 +21,12 @@ inner join {{ source('github', 'ingestion_ledger') }} as ledger
     on bronze.source = ledger.source
     and bronze.source_hour = ledger.source_hour
     and bronze.checksum = ledger.checksum
-inner join {{ source('publication', 'batch_items') }} as batch
+inner join {{ source('publication', 'publication_scope') }} as batch
     on batch.source_hour = bronze.source_hour
-    and batch.checksum = bronze.checksum
+    and batch.published_checksum = bronze.checksum
+    {% if not var('published_bootstrap', false) %}
+    and batch.is_batch_item = true
+    {% endif %}
 where ledger.status = 'complete'
   and bronze.source = 'opendigger'
   and bronze.quarantine_reason is null

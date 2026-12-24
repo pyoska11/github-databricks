@@ -3,7 +3,8 @@ import pytest
 from github_activity.batch import (
     batch_id_for_run,
     drop_relation,
-    validate_candidate_owner,
+    ensure_batch_state,
+    validate_candidate_batch,
     validate_candidate_rows,
     validate_scope_snapshot,
     validate_snapshot,
@@ -36,6 +37,71 @@ def test_batch_id_is_stable_for_run_id():
     assert batch_id_for_run("12345") == "batch-12345"
     with pytest.raises(ValueError, match="run ID"):
         batch_id_for_run("")
+
+
+def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_history():
+    statements = []
+
+    class Result:
+        def collect(self):
+            return [object()]
+
+    class Schema:
+        def __init__(self):
+            self.fields = [
+                type("Field", (), {"name": name})()
+                for name in (
+                    "batch_id",
+                    "source",
+                    "source_hour",
+                    "checksum",
+                    "validated",
+                    "published",
+                    "created_at",
+                    "published_at",
+                )
+            ]
+
+    class Spark:
+        def table(self, _):
+            return type("Table", (), {"schema": Schema()})()
+
+        def sql(self, statement):
+            statements.append(statement)
+            return Result()
+
+    columns = ensure_batch_state(Spark(), "github_activity.dev")
+    assert "source" in columns
+    assert any("ADD COLUMNS (status STRING)" in statement for statement in statements)
+    migration = next(statement for statement in statements if "MERGE INTO" in statement)
+    assert "transform_batches" in migration
+    assert "WHEN legacy.published THEN 'published'" in migration
+    assert "WHEN legacy.validated THEN 'validated'" in migration
+    assert not any("DROP" in statement for statement in statements)
+
+
+def test_new_batch_state_needs_no_legacy_schema_migration():
+    class Schema:
+        def __init__(self):
+            self.fields = [
+                type("Field", (), {"name": name})()
+                for name in ("batch_id", "source_hour", "checksum", "status", "created_at")
+            ]
+
+    class Spark:
+        def table(self, _):
+            return type("Table", (), {"schema": Schema()})()
+
+        def sql(self, _):
+            raise AssertionError("A clean schema needs no migration SQL")
+
+    assert ensure_batch_state(Spark(), "github_activity.dev") == {
+        "batch_id",
+        "source_hour",
+        "checksum",
+        "status",
+        "created_at",
+    }
 
 
 def test_snapshot_validation_accepts_matching_hours_and_detects_drift():
@@ -97,12 +163,12 @@ def test_snapshot_accepts_multiple_hours_and_published_checksum_correction():
     ]
 
 
-def test_candidate_owner_rejects_stale_repair_after_later_prepare():
-    assert validate_candidate_owner(["batch-2"], "batch-2") == "batch-2"
+def test_candidate_scope_rejects_stale_repair_after_later_prepare():
+    assert validate_candidate_batch(["batch-2"], "batch-2") == "batch-2"
     with pytest.raises(ValueError, match="no longer belongs"):
-        validate_candidate_owner(["batch-3"], "batch-2")
+        validate_candidate_batch(["batch-3"], "batch-2")
     with pytest.raises(ValueError, match="no longer belongs"):
-        validate_candidate_owner([None], "batch-2")
+        validate_candidate_batch([None], "batch-2")
 
 
 def test_scope_snapshot_freezes_prior_published_scope_and_batch_items():

@@ -1,6 +1,7 @@
 with represented_hours as (
-    select source_hour, checksum
+    select source_hour, published_checksum as checksum
     from {{ source('publication', 'batch_items') }}
+    where is_batch_item = true
 ),
 expected as (
     select bronze.source_hour, bronze.checksum, bronze.event_id, bronze.event_type,

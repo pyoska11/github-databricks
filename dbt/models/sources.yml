@@ -13,3 +13,4 @@ sources:
     tables:
       - name: publication_scope
       - name: batch_items
+        identifier: publication_scope
