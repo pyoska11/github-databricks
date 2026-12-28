@@ -75,6 +75,7 @@ def test_elementary_is_pinned_to_a_separate_metadata_schema_with_end_hook():
     assert project["models"]["elementary"]["+schema"] == "elementary"
     profiles = yaml.safe_load((ROOT / "dbt/profiles.yml.example").read_text())
     assert profiles["elementary"]["outputs"]["dev"]["schema"] == "dev_candidate_elementary"
+    assert profiles["elementary"]["outputs"]["prod"]["schema"] == "prod_candidate_elementary"
 
 
 def test_maintenance_is_separate_low_frequency_preview_job_with_capacity():

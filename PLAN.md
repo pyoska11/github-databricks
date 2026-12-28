@@ -234,3 +234,10 @@ Dev schedules remain paused. Production ingest and transform are active at the r
 - [x] Capture genuine 2560×1440 production Dashboard, Genie, transform DAG, and successful-run UI screenshots with Orca after authentication. Activity Trends remains an earlier real production capture because current page visualizations did not fully render.
 - [x] Leave Olist untouched, preserve the approved production schedules, and keep PR #1 open and unmerged.
 - [x] Deploy the corrected Genie status description to dev version 33 with all dev schedules paused and no active runs; focused case 9 matched SQL at 192 in dev and 310 in prod.
+
+
+## Elementary OSS report access (2026-12-28)
+
+- [x] Add a prod target for the Elementary report profile and document usable per-environment `edr report` commands with latest/exact invocation selection and samples disabled.
+- [x] Run the documented prod command against the actual `prod_candidate_elementary` schema using DEFAULT OAuth; generated and opened `/tmp/elementary-prod-latest.html` in Orca.
+- [x] Capture the real production stock UI for invocation `6e3f23da-d8e3-44d2-bd38-6b2b383dbb21`: 34 passing data tests, 11 healthy tables, 0 warnings/errors; do not commit the generated HTML artifact.

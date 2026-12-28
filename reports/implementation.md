@@ -481,3 +481,10 @@ Latest review comment `8140563833` authorizes ending the dev soak, safely migrat
 - Focused local verification passed: Ruff check/format, the new analytics configuration regression (**1 passed**), production bundle validation, and `git diff --check`. Olist was not modified; PR #1 remains open and unmerged.
 
 - The same focused Genie correction was deployed to dev bundle version **33** after confirming no active dev runs; schedules remain paused. Dev case 9 returned **192** against independent SQL **192** (`exact_match=true`). Production case 9 returned **310** against SQL **310** (`exact_match=true`). This verifies the status-literal fix in both deployed spaces.
+
+
+## On-demand Elementary OSS report access (2026-12-28)
+
+- Added a production `elementary` profile output in `dbt/profiles.yml.example`, pointing to `github_activity.prod_candidate_elementary`, and extended the profile regression test. README now gives separate dev/prod CLI commands using `--profile-target`, `--project-profile-target`, `--select last_invocation`, and a local report path.
+- Verified the documented pattern end to end with Elementary CLI 0.26.2 and OAuth `DEFAULT`: `--profile-target prod --project-profile-target prod_candidate --env prod --select last_invocation --disable-samples true`. `edr` connected to `github_activity.prod_candidate_elementary` and produced a **5.1 MB** local HTML report at `/tmp/elementary-prod-latest.html`; opening it in Orca rendered the stock Elementary dashboard.
+- The report selected production dbt invocation `6e3f23da-d8e3-44d2-bd38-6b2b383dbb21` (`2026-12-28T12:30:27Z`, command `build`), showing **34 passing data tests**, 11 healthy tables, zero warnings and zero errors. Refreshed `docs/screenshots/elementary-success.png` from the real report. Generated report/log artifacts remain local and are not committed.

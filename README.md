@@ -132,15 +132,23 @@ dbt run --project-dir dbt --profiles-dir <profiles-dir> --target dev_candidate \
 
 For production, use `--target prod_candidate` and `source_schema=prod`. The dev command above creates or updates `github_activity.dev_candidate_elementary`; it does not bootstrap the main `dev_elementary` schema by mistake.
 
-Generate a stock HTML report on demand with Elementary CLI 0.26.2 on Python 3.12, using the `elementary` profile alias in `dbt/profiles.yml.example`. Set the Databricks host and `DATABRICKS_CONFIG_PROFILE=DEFAULT` in the environment, then select the latest or an exact invocation and disable failing-row samples:
+Generate the same stock Elementary UI on demand with Elementary CLI 0.26.2 on Python 3.12. Copy `dbt/profiles.yml.example` to a local profiles directory, set `DATABRICKS_HOST` and `DATABRICKS_CONFIG_PROFILE=DEFAULT`, then use the target-specific Elementary profile and project target. The example profile now points dev reports to `dev_candidate_elementary` and prod reports to `prod_candidate_elementary`:
 
 ```sh
+# Latest dev invocation
 uv run --python 3.12 --with 'elementary-data[dbt1-databricks]==0.26.2' \
-  edr report --profiles-dir <profiles-dir> --select invocation_id:<invocation-id> \
-  --disable-samples true --open-browser false
+  edr report --profiles-dir <profiles-dir> --profile-target dev \
+  --project-profile-target dev_candidate --env dev --select last_invocation \
+  --disable-samples true --file-path /tmp/elementary-dev-latest.html --open-browser false
+
+# Latest prod invocation
+uv run --python 3.12 --with 'elementary-data[dbt1-databricks]==0.26.2' \
+  edr report --profiles-dir <profiles-dir> --profile-target prod \
+  --project-profile-target prod_candidate --env prod --select last_invocation \
+  --disable-samples true --file-path /tmp/elementary-prod-latest.html --open-browser false
 ```
 
-The command writes a local HTML report that can be opened in an authenticated local browser. Databricks notebook `displayHTML` accepted the report but rendered a blank iframe in the POC, so the README makes no claim of a working notebook embed. The passing and controlled-failure report captures are [elementary-success.png](docs/screenshots/elementary-success.png) and [elementary-failure.png](docs/screenshots/elementary-failure.png); the implementation report separates those invocation reports from real-project validation and billing evidence. The completed soak was followed by a dev file deployment while schedules were paused.
+Open the generated HTML file in an authenticated local browser. To inspect a particular dbt invocation, replace `last_invocation` with `invocation_id:<id>`. The report is local HTML, not a hosted Databricks app; notebook `displayHTML` rendered a blank iframe in the POC. Passing and controlled-failure report captures are [elementary-success.png](docs/screenshots/elementary-success.png) and [elementary-failure.png](docs/screenshots/elementary-failure.png).
 
 ## Measured results and limitations
 
