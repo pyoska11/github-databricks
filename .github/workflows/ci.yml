@@ -19,11 +19,14 @@ jobs:
       - run: uv sync --locked --group dbt
       - run: uv run --no-sync ruff check src notebooks tests scripts
       - run: uv run --no-sync ruff format --check src notebooks tests scripts
-      - run: uv run --no-sync pytest
       - name: Parse dbt models and tests
         env:
           DATABRICKS_HOST: example.cloud.databricks.com
         run: |
           mkdir -p "$RUNNER_TEMP/dbt"
           cp dbt/profiles.yml.example "$RUNNER_TEMP/dbt/profiles.yml"
+          uv run --no-sync dbt deps --project-dir dbt
           uv run --no-sync dbt parse --project-dir dbt --profiles-dir "$RUNNER_TEMP/dbt"
+          uv run --no-sync dbt ls --project-dir dbt --profiles-dir "$RUNNER_TEMP/dbt" --resource-type model --output path
+          uv run --no-sync python scripts/check_dbt_coverage.py
+      - run: uv run --no-sync pytest
