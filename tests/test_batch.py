@@ -46,6 +46,9 @@ def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_hist
         def collect(self):
             return [object()]
 
+        def first(self):
+            return type("Row", (), {"n": 0})()
+
     class Schema:
         def __init__(self):
             self.fields = [
@@ -77,6 +80,8 @@ def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_hist
     assert "transform_batches" in migration
     assert "WHEN legacy.published THEN 'published'" in migration
     assert "WHEN legacy.validated THEN 'validated'" in migration
+    assert "WHEN MATCHED AND item.status IS NULL" in migration
+    assert any("WHERE status IS NULL" in statement for statement in statements)
     assert not any("DROP" in statement for statement in statements)
 
 
@@ -92,8 +97,12 @@ def test_new_batch_state_needs_no_legacy_schema_migration():
         def table(self, _):
             return type("Table", (), {"schema": Schema()})()
 
-        def sql(self, _):
-            raise AssertionError("A clean schema needs no migration SQL")
+        def sql(self, statement):
+            if statement.startswith("SHOW TABLES"):
+                return type("Result", (), {"collect": lambda self: []})()
+            if statement.startswith("SELECT count(*)"):
+                return type("Result", (), {"first": lambda self: type("Row", (), {"n": 0})()})()
+            assert statement.startswith("UPDATE") and "status IS NULL" in statement
 
     assert ensure_batch_state(Spark(), "github_activity.dev") == {
         "batch_id",
@@ -102,6 +111,45 @@ def test_new_batch_state_needs_no_legacy_schema_migration():
         "status",
         "created_at",
     }
+
+
+def test_batch_state_backfill_can_resume_after_status_column_already_exists():
+    statements = []
+
+    class Result:
+        def collect(self):
+            return [object()]
+
+        def first(self):
+            return type("Row", (), {"n": 0})()
+
+    class Schema:
+        def __init__(self):
+            self.fields = [
+                type("Field", (), {"name": name})()
+                for name in (
+                    "batch_id",
+                    "source_hour",
+                    "checksum",
+                    "status",
+                    "created_at",
+                    "validated",
+                    "published",
+                )
+            ]
+
+    class Spark:
+        def table(self, _):
+            return type("Table", (), {"schema": Schema()})()
+
+        def sql(self, statement):
+            statements.append(statement)
+            return Result()
+
+    ensure_batch_state(Spark(), "github_activity.dev")
+    migration = next(statement for statement in statements if "MERGE INTO" in statement)
+    assert "WHEN MATCHED AND item.status IS NULL" in migration
+    assert not any("ADD COLUMNS" in statement for statement in statements)
 
 
 def test_snapshot_validation_accepts_matching_hours_and_detects_drift():

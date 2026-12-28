@@ -39,13 +39,10 @@ def ensure_batch_state(spark, target):
             missing.append(f"{name} {data_type}")
     if missing:
         spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({', '.join(missing)})")
-    if "status" not in columns:
-        legacy_header = f"{target}.transform_batches"
-        header_exists = bool(
-            spark.sql(f"SHOW TABLES IN {target} LIKE 'transform_batches'").collect()
-        )
-        if header_exists and {"validated", "published"}.issubset(columns):
-            spark.sql(f"""
+    legacy_header = f"{target}.transform_batches"
+    header_exists = bool(spark.sql(f"SHOW TABLES IN {target} LIKE 'transform_batches'").collect())
+    if header_exists and {"validated", "published"}.issubset(columns):
+        spark.sql(f"""
                 MERGE INTO {table} AS item
                 USING (
                     SELECT old.batch_id, old.source_hour, header.status AS batch_status,
@@ -54,7 +51,7 @@ def ensure_batch_state(spark, target):
                     LEFT JOIN {legacy_header} AS header ON header.batch_id = old.batch_id
                 ) AS legacy
                 ON item.batch_id = legacy.batch_id AND item.source_hour = legacy.source_hour
-                WHEN MATCHED THEN UPDATE SET
+                WHEN MATCHED AND item.status IS NULL THEN UPDATE SET
                     item.status = CASE
                         WHEN legacy.batch_status = 'failed' THEN 'failed'
                         WHEN legacy.published THEN 'published'
@@ -62,8 +59,11 @@ def ensure_batch_state(spark, target):
                         ELSE coalesce(legacy.batch_status, 'preparing')
                     END
             """)
-        else:
-            spark.sql(f"UPDATE {table} SET status = 'preparing' WHERE status IS NULL")
+    else:
+        spark.sql(f"UPDATE {table} SET status = 'preparing' WHERE status IS NULL")
+    missing = spark.sql(f"SELECT count(*) AS n FROM {table} WHERE status IS NULL").first()
+    if missing is not None and missing.n:
+        raise ValueError(f"Batch status migration is incomplete: {missing.n} rows remain NULL")
     return columns
 
 
