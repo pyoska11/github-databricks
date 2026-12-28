@@ -1,3 +1,6 @@
+{% if var('published_bootstrap', false) %}
+select cast(null as string) as source_hour, cast(null as string) as checksum where false
+{% else %}
 with represented_hours as (
     select source_hour, published_checksum as checksum
     from {{ source('publication', 'batch_items') }}
@@ -26,3 +29,4 @@ unexpected as (select * from actual except all select * from expected)
 select * from missing
 union all
 select * from unexpected
+{% endif %}

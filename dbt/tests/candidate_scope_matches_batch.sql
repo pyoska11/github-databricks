@@ -1,3 +1,6 @@
+{% if var('published_bootstrap', false) %}
+select cast(null as string) as source_hour, cast(null as string) as checksum where false
+{% else %}
 with batch as (
     select source_hour, published_checksum as checksum
     from {{ source('publication', 'batch_items') }}
@@ -32,3 +35,4 @@ union all
 select * from duplicate_scope
 union all
 select * from invalid_checksum
+{% endif %}

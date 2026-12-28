@@ -116,11 +116,15 @@ The native dbt task Output retains model and test names, timings, skips, and the
 
 ### Elementary OSS observability
 
-The branch integrates the pinned OSS dbt package `elementary-data/elementary==0.26.1` with `dbt-core==1.11.11` and `dbt-databricks==1.13.1`. The package supplies its standard metadata models and run hooks; the existing candidate ownership hook remains in place. Elementary metadata uses a separate schema derived from the dbt candidate schema (`dev_candidate_elementary` in dev). The recurring business build excludes `package:elementary`; all 10 business models, 34 data tests, and 5 unit tests remain selected. Bootstrap or refresh the 30 package models only when needed:
+The branch integrates the pinned OSS dbt package `elementary-data/elementary==0.26.1` with `dbt-core==1.11.11` and `dbt-databricks==1.13.1`. The package supplies its standard metadata models and run hooks; the existing candidate ownership hook remains in place. Elementary metadata uses a separate schema derived from the dbt candidate schema (`dev_candidate_elementary` in dev). The recurring business build excludes `package:elementary`; all 10 business models, 34 data tests, and 5 unit tests remain selected. For on-demand bootstrap, use the `github_activity` profile's `dev_candidate`/`prod_candidate` output so package tables land in the actual candidate Elementary schema:
 
 ```sh
-dbt run --select package:elementary --vars '{"source_schema":"dev"}'
+dbt deps --project-dir dbt --profiles-dir <profiles-dir>
+dbt run --project-dir dbt --profiles-dir <profiles-dir> --target dev_candidate \
+  --select package:elementary --vars '{"source_schema":"dev"}'
 ```
+
+For production, use `--target prod_candidate` and `source_schema=prod`. The dev command above creates or updates `github_activity.dev_candidate_elementary`; it does not bootstrap the main `dev_elementary` schema by mistake.
 
 Generate a stock HTML report on demand with Elementary CLI 0.26.2 on Python 3.12, using the `elementary` profile alias in `dbt/profiles.yml.example`. Set the Databricks host and `DATABRICKS_CONFIG_PROFILE=DEFAULT` in the environment, then select the latest or an exact invocation and disable failing-row samples:
 

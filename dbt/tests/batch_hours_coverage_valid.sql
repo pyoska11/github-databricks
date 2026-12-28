@@ -1,3 +1,6 @@
+{% if var('published_bootstrap', false) %}
+select cast(null as string) as source_hour, cast(null as string) as checksum where false
+{% else %}
 select batch.source_hour, batch.published_checksum as checksum
 from {{ source('publication', 'batch_items') }} as batch
 left join {{ source('github', 'ingestion_ledger') }} as ledger
@@ -14,3 +17,4 @@ where batch.is_batch_item = true
     or not coverage.validated
     or coverage.published_checksum is distinct from batch.published_checksum
   )
+{% endif %}

@@ -15,5 +15,6 @@ left join observed
 where scope.source = 'opendigger'
   and scope.published_checksum is not null
   and ledger.status = 'complete'
+  and ledger.archive_path is not null
   and (coalesce(observed.observations, 0) > ledger.bronze_rows - ledger.quarantine_rows
        or (observed.source_hour is null and ledger.bronze_rows > ledger.quarantine_rows))

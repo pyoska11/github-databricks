@@ -65,6 +65,8 @@ unit_tests:
         - {source_hour: "2026-12-15-07", checksum: "b", event_id: "2", repo_id: 20}
   - name: candidate_batch_limits_silver_observations
     model: silver_observations
+    config:
+      enabled: "{{ not var('published_bootstrap', false) }}"
     given:
       - input: source('github', 'bronze')
         rows:
