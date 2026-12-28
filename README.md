@@ -74,41 +74,41 @@ The Dashboard has Overview, Repository Analytics, Activity Trends, and Pipeline 
 - How many archive hours are published, missing, pending, or failed?
 - What merged PR total can be reported when merge status is missing?
 
-The production Dashboard and Genie definitions remain intact on warehouse `956f28a1a104215e` (Dashboard `01f1f882fe41109bba25a125039a4198`, Genie `01f1f88359a8135d9ed9a766d63ff85a`). After production rollout, all **15 Dashboard datasets** succeeded and all **15 Genie SQL results** matched independent SQL. Production now has seven validated/published hours, with 311 expected hours still missing; coverage remains partial.
+The production Dashboard and Genie definitions remain intact on warehouse `956f28a1a104215e` (Dashboard `01f1f882fe41109bba25a125039a4198`, Genie `01f1f88359a8135d9ed9a766d63ff85a`). After production rollout, all **15 Dashboard datasets** succeeded and all **15 Genie SQL results** matched independent SQL. Production has 7 published hours of 318 expected (2.20%); 310 finalized hours have missing ingestion status, 0 are pending upstream, 0 failed, and 1 completed archive is awaiting the next transform publication. The latest published hour is `2026-12-28-10` UTC.
 
-The Dashboard and Genie screenshots below are genuine captures from the authenticated dev workspace UI on 2026-12-28. The captured snapshot had 116 published hours out of 311 expected (37.30% coverage), 190 missing hours, five pending upstream archives, and zero failed hours; the latest published hour was `2026-12-28-05` UTC. This is partial, sampled activity, not complete hourly coverage.
+The Overview, Repository Analytics, and Pipeline Monitoring screenshots below are genuine captures from the published production Dashboard on 2026-12-28. The Activity Trends image is an earlier genuine production capture. The current snapshot has 7 published hours of 318 expected (2.20% coverage); 310 have missing ingestion status and 1 completed archive is awaiting publication. Coverage is partial and sampled.
 
 ### Dashboard
 
 #### Overview
 
-![Dev Dashboard overview with observed activity KPIs and partial UTC coverage](docs/screenshots/dashboard-overview.png)
+![Production Dashboard overview with observed activity KPIs and partial UTC coverage](docs/screenshots/dashboard-overview.png)
 
 #### Repository analytics
 
-![Dev repository rankings for observed star events, forks, and activity](docs/screenshots/dashboard-repositories.png)
+![Production repository rankings for observed star events, forks, and activity](docs/screenshots/dashboard-repositories.png)
 
 #### Activity trends
 
-![Dev hourly and daily activity trends for covered UTC periods](docs/screenshots/dashboard-trends.png)
+![Production hourly and daily activity trends for covered UTC periods](docs/screenshots/dashboard-trends.png)
 
 #### Pipeline monitoring
 
-![Dev publication health, missing hours, lag, and data quality](docs/screenshots/dashboard-monitoring.png)
+![Production publication health, missing hours, lag, and data quality](docs/screenshots/dashboard-monitoring.png)
 
 ### Genie example
 
-The example asks Genie for the current missing-hour count. Its answer is 190, matching the independently executed SQL. Repository star-event rankings are observed events in published archive hours, not current repository star totals.
+The example asks Genie for the missing-hour count. Its answer is 310, matching the independently executed production SQL (evaluation case 9). A case-sensitive status comparison found during UI verification was corrected in the Genie instructions and trusted example SQL. Repository star-event rankings are observed events in published archive hours, not current repository star totals.
 
 ![Native Genie answer reporting the observed missing archive-hour count](docs/screenshots/genie-example.png)
 
 ### Lakeflow orchestration
 
-Production now uses the compact gated pipeline. Its [successful one-hour ingest](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/148392017391427/run/263489818272300) and [transform run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/448091958923502/run/502768900544759) processed `2026-12-28-10`; dbt and the standard Elementary hooks passed **52/52**, and publish reconciled 301,531 events. The current dev screenshots remain genuine authenticated UI captures of the same four-task graph and successful run `809419935633540` (52/52).
+Production now uses the compact gated pipeline. The latest scheduled ingest run `599443996442848` successfully processed one archive (`2026-12-15-13`, 264,930 Bronze rows, 15 quarantined); its completed archive is awaiting the next scheduled transform. The successful transform screenshot shows run `658692550449924`, which published the five-hour bounded pilot and passed all four Lakeflow tasks. Its dbt build and Elementary hooks passed **52/52**.
 
-![Dev Lakeflow transform job with four-task gated dbt graph](docs/screenshots/lakeflow-job.png)
+![Production Lakeflow transform job with four-task gated dbt graph](docs/screenshots/lakeflow-job.png)
 
-![Successful scheduled dev compact Lakeflow run showing all four tasks succeeded](docs/screenshots/successful-pipeline-run.png)
+![Successful production compact Lakeflow run showing all four tasks succeeded](docs/screenshots/successful-pipeline-run.png)
 
 The earlier controlled failure and native repair remain recorded in the implementation report; the UI capture is available here:
 

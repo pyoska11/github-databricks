@@ -223,3 +223,14 @@ Updated 2026-12-28: the dev soak completed at 89/89 ingest and 25/25 transform s
 - [x] Query billing for current production runs: `system.billing.usage` returned no attributable rows. No DBU is claimed; the sequential five-hour backfill pilot completed without a quota error. Further backfill should remain bounded and pause on quota pressure.
 
 Dev schedules remain paused. Production ingest and transform are active at the requested cadence; maintenance stays paused/preview-only. Keep the one-archive-per-run cap and leave PR #1 open/unmerged.
+
+
+## Production Genie and screenshot follow-up (2026-12-28)
+
+- [x] Re-check latest PR comments and live production schedules before changes; latest ingest/transform definitions match the approved one-archive-per-run cadence.
+- [x] Reproduce and fix Genie case-sensitive `ingestion_status` comparison; deployment version 11 updated the production Genie definition. Add a regression assertion for lowercase coverage status semantics.
+- [x] Verify production Genie case 9 against independent SQL: both return 310 missing-status finalized hours. Keep the preceding 15/15 stable-snapshot evaluation and record this focused retest separately.
+- [x] Observe scheduled production ingest run `599443996442848` through completion after deployment. It processed one archive (`2026-12-15-13`, 264,930 Bronze rows, 15 quarantine) and awaits the next transform publication. No quota error or per-run DBU attribution.
+- [x] Capture genuine 2560×1440 production Dashboard, Genie, transform DAG, and successful-run UI screenshots with Orca after authentication. Activity Trends remains an earlier real production capture because current page visualizations did not fully render.
+- [x] Leave Olist untouched, preserve the approved production schedules, and keep PR #1 open and unmerged.
+- [x] Deploy the corrected Genie status description to dev version 33 with all dev schedules paused and no active runs; focused case 9 matched SQL at 192 in dev and 310 in prod.

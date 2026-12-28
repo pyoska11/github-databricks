@@ -1,22 +1,16 @@
 # Databricks UI screenshots
 
-These PNGs are real captures from the published production Databricks Dashboard and Genie space, plus the authenticated dev Lakeflow UI. The four Dashboard pages and Genie example were captured from production on 2026-12-15. The Lakeflow job graph and successful run screenshots were refreshed from the authenticated dev UI on 2026-12-24 through Orca's embedded browser in a 1024-wide iPad Pro viewport, then cropped only to remove empty background below the captured content. They exclude account identity details and workspace resource paths.
+These are real captures from the authenticated Databricks Free Edition UI using Orca's embedded browser. Dashboard and Genie images show the published production resources; Lakeflow images show the production transform job and run. Desktop viewport was 2560×1440. Captures omit credentials and unrelated workspace resources.
 
-- `dashboard-overview.png`
-- `dashboard-repositories.png`
-- `dashboard-trends.png`
-- `dashboard-monitoring.png`
-- `genie-example.png`
-- `lakeflow-job.png`
-- `successful-pipeline-run.png`
-- `dbt-output-success.png`
-- `dbt-output-failure.png`
+- `dashboard-overview.png`, `dashboard-repositories.png`, and `dashboard-monitoring.png` were refreshed on 2026-12-28 from production Dashboard `01f1f882fe41109bba25a125039a4198`. Overview and monitoring show 7 published hours, 310 missing ingestion hours, 0 pending, 0 failed, 318 expected, 2.20% coverage, and latest published hour `2026-12-28-10` UTC. One historical archive is complete in Bronze and awaiting publication by the next scheduled transform.
+- `dashboard-trends.png` is an earlier genuine production Dashboard capture from 2026-12-15.
+- `genie-example.png` was captured on 2026-12-28 from production Genie space `01f1f88359a8135d9ed9a766d63ff85a`; its 310 missing-hour answer matches independent SQL evaluation case 9 after a case-sensitive status fix.
+- `lakeflow-job.png` shows the production transform job `448091958923502` and its four-task graph: `prepare_batch` → `transform_gate` → `dbt_build` → `publish`.
+- `successful-pipeline-run.png` shows production run `658692550449924`: all four tasks succeeded; the dbt/Elementary build passed 52/52.
+- `lakeflow-repair-run.png` retains the real dev native repair capture described in the implementation report.
+- `dbt-output-success.png`, `dbt-output-failure.png`, and the Elementary report captures are historical, real task/report evidence from the dates and runs documented below.
 
-Dashboard coverage at the production capture: one published archive hour out of eight expected (12.5%), seven missing hours, and five hours of publication lag. The screenshots show sampled, partial coverage; production remains paused at one published hour.
-
-The Lakeflow job screenshot (1024×520) shows the compact dev transform job `201524833587084` Tasks tab with the 4-node graph `prepare_batch` → `transform_gate` → `dbt_build` → `publish`. The job-details sidebar was closed and the categorical task labels were left readable without workspace paths. The successful run screenshot (1024×600) shows all 4 tasks succeeded in scheduled run `15082858367983`, the 02:15 UTC run on 2026-12-24 that validated and published hours `2026-12-23-22` and `2026-12-23-23` in one frozen batch. The List tab was captured with the job-details sidebar closed and no Resource or workspace-path column.
-
-These captures supersede the earlier 2026-12-24 captures of the 18-task split transform job and run `708964258386732`. The latest verified cloud evidence is in `README.md` and `reports/implementation.md`.
+The screenshots show sampled, partial coverage. The Dashboard overview and monitoring pages were refreshed after a scheduled one-archive ingest; that archive remains unpublished until the next scheduled transform.
 
 The two 1600×1000 dbt Output captures were taken on 2026-12-24 in Orca's authenticated embedded browser from native Databricks task pages. `dbt-output-success.png` shows task run `915561680056122` in successful job run `15082858367983` with `PASS=50 WARN=0 ERROR=0 SKIP=0 TOTAL=50`. `dbt-output-failure.png` shows original task run `679813076015348` in job run `1043892686590887`, including the failed `unique_silver_observations` test and `PASS=12 ERROR=1 SKIP=37 TOTAL=50`. The job details sidebar was closed; no identity, credentials, or workspace path is visible.
 

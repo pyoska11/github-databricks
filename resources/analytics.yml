@@ -69,7 +69,7 @@ targets:
                   {
                     "id": "00000000000000000000000000000009",
                     "question": [
-                      "How many finalized archive hours currently have ingestion status missing?"
+                      "How many finalized archive hours currently have ingestion_status exactly equal to the lowercase value 'missing'? Include expected hours that have no ingestion ledger row."
                     ]
                   },
                   {
@@ -187,7 +187,7 @@ targets:
                       {
                         "column_name": "ingestion_status",
                         "description": [
-                          "Missing, pending, running, failed, or complete"
+                          "Exact values are lowercase strings: missing, pending, running, failed, complete. Compare with lowercase literals; use ingestion_status = 'missing' for missing hours. mart_data_coverage includes every expected finalized UTC hour, including hours without an ingestion ledger row."
                         ]
                       },
                       {
@@ -233,7 +233,7 @@ targets:
                   {
                     "id": "00000000000000000000000000000064",
                     "content": [
-                      "Treat all archive hours and dates as UTC. Coverage is partial. Use mart_data_coverage to explain missing and pending hours. A missing hour is unknown activity.",
+                      "Treat all archive hours and dates as UTC. Coverage is partial. Use mart_data_coverage to explain missing and pending hours. ingestion_status values are lowercase strings: missing, pending, running, failed, complete. Always compare exact lowercase values, for example ingestion_status = 'missing'. A missing hour is unknown activity. Do not count only ledger rows; mart_data_coverage includes expected hours with no ingestion ledger row.",
                       "For metrics about observed activity, use published archive hours only by joining hourly facts to mart_data_coverage on source_hour and filtering validated=true. Use repo_id to join dim_repository for the latest observed name.",
                       "Star events count observed WatchEvent started activity. Total repository stars and net stars are unavailable. The OpenDigger payload inspected for this project omits payload.pull_request.merged, so PR merge counts are unknown and shown as null, never zero. Language is unavailable.",
                       "Compare periods using the same published UTC hours or report that no comparable hours exist. Explain the coverage of any period in the response. Avoid causal claims. When reporting merged PR totals across groups or periods, return null if any closed PR has unknown merge status; never sum known rows and present that partial result as a complete total."
@@ -316,7 +316,7 @@ targets:
                   {
                     "id": "00000000000000000000000000000109",
                     "question": [
-                      "How many finalized archive hours currently have ingestion status missing?"
+                      "How many finalized archive hours currently have ingestion_status exactly equal to the lowercase value 'missing'? Include expected hours that have no ingestion ledger row."
                     ],
                     "sql": [
                       "SELECT count_if(ingestion_status = 'missing') FROM ${var.catalog}.${bundle.target}.mart_data_coverage"
