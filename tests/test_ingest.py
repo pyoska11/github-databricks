@@ -69,21 +69,13 @@ def test_initialize_adds_backoff_column_only_when_missing():
     assert all(removed not in ledger for removed in ("url STRING", "error_message", "started_at"))
 
 
-@pytest.mark.parametrize(
-    "columns,expects_url",
-    [
-        (["source", "source_hour", "status", "attempts", "run_id"], False),
-        (["source", "source_hour", "url", "status", "attempts", "run_id"], True),
-    ],
-)
-def test_start_attempt_supports_compact_and_legacy_ledger(columns, expects_url):
-    spark = Spark(columns)
+def test_start_attempt_uses_compact_ledger_schema():
+    spark = Spark(["source", "source_hour", "status", "attempts", "run_id"])
     _start_attempt(spark, "github_activity.dev", "2026-12-15-07", "123")
     statement, args = spark.calls[-1]
-    assert ("url" in args) is expects_url
-    assert ("source_hour, url," in statement) is expects_url
-    if expects_url:
-        assert args["url"].endswith("2026-12-15-7.json.gz")
+    assert "url" not in args
+    assert "source_hour, status, attempts" in statement
+    assert "source_hour, url," not in statement
 
 
 def test_initialize_keeps_existing_ledger_schema_and_preserves_visible_published_scope():

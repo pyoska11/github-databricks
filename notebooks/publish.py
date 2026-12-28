@@ -253,15 +253,6 @@ with pipeline_lock(
     # between validation, the candidate merge and the atomic visibility MERGE.
     items = load_items()
     reconciled = validate_candidate(items)
-    item_columns = {
-        field.name for field in spark.table(f"{target}.transform_batch_items").schema.fields
-    }
-    legacy_validated = ", validated = true" if "validated" in item_columns else ""
-    legacy_published = ", published = true" if "published" in item_columns else ""
-    legacy_published_at = (
-        ", published_at = current_timestamp()" if "published_at" in item_columns else ""
-    )
-
     # Candidate rows are merged before visibility changes; they remain invisible until the
     # atomic ledger publication flips published_checksum for every batch hour.
     main_table = spark.sql(f"SHOW TABLES IN {target} LIKE 'silver_observations'").collect()
@@ -305,7 +296,7 @@ with pipeline_lock(
     spark.sql(
         f"""
         UPDATE {target}.transform_batch_items
-        SET status = 'validated'{legacy_validated}
+        SET status = 'validated'
         WHERE batch_id = '{batch_id}'
         """
     )
@@ -345,7 +336,7 @@ with pipeline_lock(
     spark.sql(
         f"""
         UPDATE {target}.transform_batch_items
-        SET status = 'published'{legacy_published}{legacy_published_at}
+        SET status = 'published'
         WHERE batch_id = '{batch_id}'
         """
     )

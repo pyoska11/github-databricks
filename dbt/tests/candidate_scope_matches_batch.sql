@@ -3,7 +3,7 @@ select cast(null as string) as source_hour, cast(null as string) as checksum whe
 {% else %}
 with batch as (
     select source_hour, published_checksum as checksum
-    from {{ source('publication', 'batch_items') }}
+    from {{ source('publication', 'publication_scope') }}
     where is_batch_item = true
 ),
 scope as (

@@ -2,7 +2,7 @@
 select cast(null as string) as source_hour, cast(null as string) as checksum where false
 {% else %}
 select batch.source_hour, batch.published_checksum as checksum
-from {{ source('publication', 'batch_items') }} as batch
+from {{ source('publication', 'publication_scope') }} as batch
 left join {{ source('github', 'ingestion_ledger') }} as ledger
     on ledger.source = 'opendigger'
     and ledger.source_hour = batch.source_hour

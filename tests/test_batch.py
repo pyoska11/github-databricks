@@ -39,8 +39,10 @@ def test_batch_id_is_stable_for_run_id():
         batch_id_for_run("")
 
 
-def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_history():
+def test_batch_state_backfill_resumes_after_status_column_was_added():
     statements = []
+    status_added = False
+    backfill_failed = True
 
     class Result:
         def collect(self):
@@ -55,13 +57,12 @@ def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_hist
                 type("Field", (), {"name": name})()
                 for name in (
                     "batch_id",
-                    "source",
                     "source_hour",
                     "checksum",
                     "validated",
                     "published",
                     "created_at",
-                    "published_at",
+                    *(("status",) if status_added else ()),
                 )
             ]
 
@@ -70,19 +71,29 @@ def test_legacy_batch_items_upgrade_to_one_lifecycle_state_without_dropping_hist
             return type("Table", (), {"schema": Schema()})()
 
         def sql(self, statement):
+            nonlocal status_added, backfill_failed
             statements.append(statement)
+            if statement.startswith("ALTER TABLE"):
+                status_added = True
+            if statement.startswith("UPDATE") and backfill_failed:
+                backfill_failed = False
+                raise RuntimeError("simulated interrupted backfill")
             return Result()
 
-    columns = ensure_batch_state(Spark(), "github_activity.dev")
-    assert "source" in columns
-    assert any("ADD COLUMNS (status STRING)" in statement for statement in statements)
-    migration = next(statement for statement in statements if "MERGE INTO" in statement)
-    assert "transform_batches" in migration
-    assert "WHEN legacy.published THEN 'published'" in migration
-    assert "WHEN legacy.validated THEN 'validated'" in migration
-    assert "WHEN MATCHED AND item.status IS NULL" in migration
-    assert any("WHERE status IS NULL" in statement for statement in statements)
-    assert not any("DROP" in statement for statement in statements)
+    spark = Spark()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        ensure_batch_state(spark, "github_activity.dev")
+    columns = ensure_batch_state(spark, "github_activity.dev")
+    assert "status" in columns
+    assert sum("ADD COLUMNS (status STRING)" in statement for statement in statements) == 1
+    assert sum(statement.startswith("UPDATE") for statement in statements) == 2
+    assert all(
+        "WHERE status IS NULL" in statement
+        for statement in statements
+        if statement.startswith("UPDATE")
+    )
+    assert any("WHEN published THEN 'published'" in statement for statement in statements)
+    assert any("WHEN validated THEN 'validated'" in statement for statement in statements)
 
 
 def test_new_batch_state_needs_no_legacy_schema_migration():
@@ -98,11 +109,9 @@ def test_new_batch_state_needs_no_legacy_schema_migration():
             return type("Table", (), {"schema": Schema()})()
 
         def sql(self, statement):
-            if statement.startswith("SHOW TABLES"):
-                return type("Result", (), {"collect": lambda self: []})()
             if statement.startswith("SELECT count(*)"):
                 return type("Result", (), {"first": lambda self: type("Row", (), {"n": 0})()})()
-            assert statement.startswith("UPDATE") and "status IS NULL" in statement
+            assert statement.startswith("UPDATE") and "WHERE status IS NULL" in statement
 
     assert ensure_batch_state(Spark(), "github_activity.dev") == {
         "batch_id",
@@ -147,9 +156,9 @@ def test_batch_state_backfill_can_resume_after_status_column_already_exists():
             return Result()
 
     ensure_batch_state(Spark(), "github_activity.dev")
-    migration = next(statement for statement in statements if "MERGE INTO" in statement)
-    assert "WHEN MATCHED AND item.status IS NULL" in migration
+    assert any("WHERE status IS NULL" in statement for statement in statements)
     assert not any("ADD COLUMNS" in statement for statement in statements)
+    assert not any("transform_batches" in statement for statement in statements)
 
 
 def test_snapshot_validation_accepts_matching_hours_and_detects_drift():

@@ -30,37 +30,17 @@ def drop_relation(spark, fqn):
 
 
 def ensure_batch_state(spark, target):
-    """Upgrade legacy batch items in place to the single batch/hour lifecycle relation."""
+    """Idempotently ensure every batch item has a lifecycle status."""
     table = f"{target}.transform_batch_items"
     columns = {field.name for field in spark.table(table).schema.fields}
-    missing = []
-    for name, data_type in (("status", "STRING"),):
-        if name not in columns:
-            missing.append(f"{name} {data_type}")
-    if missing:
-        spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({', '.join(missing)})")
-    legacy_header = f"{target}.transform_batches"
-    header_exists = bool(spark.sql(f"SHOW TABLES IN {target} LIKE 'transform_batches'").collect())
-    if header_exists and {"validated", "published"}.issubset(columns):
-        spark.sql(f"""
-                MERGE INTO {table} AS item
-                USING (
-                    SELECT old.batch_id, old.source_hour, header.status AS batch_status,
-                           old.validated, old.published
-                    FROM {table} AS old
-                    LEFT JOIN {legacy_header} AS header ON header.batch_id = old.batch_id
-                ) AS legacy
-                ON item.batch_id = legacy.batch_id AND item.source_hour = legacy.source_hour
-                WHEN MATCHED AND item.status IS NULL THEN UPDATE SET
-                    item.status = CASE
-                        WHEN legacy.batch_status = 'failed' THEN 'failed'
-                        WHEN legacy.published THEN 'published'
-                        WHEN legacy.validated THEN 'validated'
-                        ELSE coalesce(legacy.batch_status, 'preparing')
-                    END
-            """)
+    if "status" not in columns:
+        spark.sql(f"ALTER TABLE {table} ADD COLUMNS (status STRING)")
+        columns.add("status")
+    if {"validated", "published"}.issubset(columns):
+        status = "CASE WHEN published THEN 'published' WHEN validated THEN 'validated' ELSE 'preparing' END"
     else:
-        spark.sql(f"UPDATE {table} SET status = 'preparing' WHERE status IS NULL")
+        status = "'preparing'"
+    spark.sql(f"UPDATE {table} SET status = {status} WHERE status IS NULL")
     missing = spark.sql(f"SELECT count(*) AS n FROM {table} WHERE status IS NULL").first()
     if missing is not None and missing.n:
         raise ValueError(f"Batch status migration is incomplete: {missing.n} rows remain NULL")

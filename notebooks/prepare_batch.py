@@ -88,7 +88,7 @@ with pipeline_lock(
     wait_seconds=120,
     lease_seconds=1800,
 ):
-    legacy_item_columns = ensure_batch_state(spark, target)
+    ensure_batch_state(spark, target)
     active = spark.sql(
         f"""
         SELECT batch_id FROM {target}.transform_batch_items
@@ -107,21 +107,15 @@ with pipeline_lock(
     )
 
     spark.sql(f"DELETE FROM {target}.transform_batch_items WHERE batch_id = '{batch_id}'")
-    source_column = ", source" if "source" in legacy_item_columns else ""
-    source_value = ", 'opendigger'" if "source" in legacy_item_columns else ""
-    legacy_flag_columns = (
-        ", validated, published" if {"validated", "published"}.issubset(legacy_item_columns) else ""
-    )
-    legacy_flag_values = ", false, false" if legacy_flag_columns else ""
     values = ",\n            ".join(
-        f"('{batch_id}'{source_value}, '{item['source_hour']}', '{item['checksum']}', "
-        f"'preparing', current_timestamp(){legacy_flag_values})"
+        f"('{batch_id}', '{item['source_hour']}', '{item['checksum']}', "
+        f"'preparing', current_timestamp())"
         for item in pending
     )
     spark.sql(
         f"""
         INSERT INTO {target}.transform_batch_items
-          (batch_id{source_column}, source_hour, checksum, status, created_at{legacy_flag_columns})
+          (batch_id, source_hour, checksum, status, created_at)
         VALUES
             {values}
         """

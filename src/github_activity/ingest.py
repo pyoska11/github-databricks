@@ -6,7 +6,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from github_activity.archive import archive_url, download, error_category, session
+from github_activity.archive import download, error_category, session
 from github_activity.lock import initialize_lock, pipeline_lock
 
 SOURCE = "opendigger"
@@ -465,14 +465,6 @@ def _record_downloaded_archive(
 
 def _start_attempt(spark, target, hour, run_id):
     keys = {"source": SOURCE, "hour": hour, "run_id": run_id}
-    columns = {field.name for field in spark.table(f"{target}.ingestion_ledger").schema.fields}
-    if "url" in columns:
-        keys["url"] = archive_url(hour)
-        insert_columns = "source, source_hour, url, status, attempts, run_id, updated_at"
-        insert_values = ":source, :hour, :url, 'running', 1, :run_id, current_timestamp()"
-    else:
-        insert_columns = "source, source_hour, status, attempts, run_id, updated_at"
-        insert_values = ":source, :hour, 'running', 1, :run_id, current_timestamp()"
     with pipeline_lock(spark, target, f"ingest-start-{hour}"):
         spark.sql(
             f"""
@@ -484,8 +476,8 @@ def _start_attempt(spark, target, hour, run_id):
                 error_category = NULL, duration_seconds = NULL,
                 completed_at = NULL, next_attempt_at = NULL
             WHEN NOT MATCHED THEN INSERT
-                ({insert_columns})
-            VALUES ({insert_values})
+                (source, source_hour, status, attempts, run_id, updated_at)
+            VALUES (:source, :hour, 'running', 1, :run_id, current_timestamp())
         """,
             args=keys,
         )
