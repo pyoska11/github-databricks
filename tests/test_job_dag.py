@@ -93,7 +93,7 @@ def test_maintenance_is_separate_low_frequency_preview_job_with_capacity():
     }
 
 
-def test_bundle_schedules_keep_all_schedules_paused_with_cadence_variables():
+def test_bundle_schedules_match_paused_dev_and_activated_prod_cadence():
     bundle = yaml.safe_load((ROOT / "databricks.yml").read_text())
     variables = bundle["variables"]
     assert variables["schedule_cron_ingest"]["default"] == "0 50 * * * ?"
@@ -107,8 +107,8 @@ def test_bundle_schedules_keep_all_schedules_paused_with_cadence_variables():
     assert dev["schedule_state_maintenance"] == "PAUSED"
     assert dev["candidate_schema"] == "dev_candidate"
     prod = bundle["targets"]["prod"]["variables"]
-    assert prod["schedule_state_ingest"] == "PAUSED"
-    assert prod["schedule_state_transform"] == "PAUSED"
+    assert prod["schedule_state_ingest"] == "UNPAUSED"
+    assert prod["schedule_state_transform"] == "UNPAUSED"
     assert prod["schedule_state_maintenance"] == "PAUSED"
     assert prod["candidate_schema"] == "prod_candidate"
 

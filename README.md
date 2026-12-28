@@ -46,7 +46,7 @@ The archive manifest, compressed byte count, SHA-256, gzip integrity, and event 
 
 ## Lakeflow orchestration
 
-The bundle defines **3 non-overlapping Lakeflow jobs with 6 native tasks total**, each with `max_concurrent_runs=1`. Bundle schedule defaults are `PAUSED`; all dev and production schedules are currently paused after the bounded dev soak.
+The bundle defines **3 non-overlapping Lakeflow jobs with 6 native tasks total**, each with `max_concurrent_runs=1`. Bundle schedules default to `PAUSED`. Current workspace state: dev ingest/transform/maintenance are paused; prod ingest is hourly at `:50 UTC`, prod transform runs every four hours, and prod maintenance stays paused with preview as its default.
 
 - **Ingest** (`841207157706783`, job name `GitHub Activity Ingest - dev`) runs on `0 50 * * * ?` UTC when unpaused. Its single task `ingest` combines the inline schedule guard, one-archive download/Bronze write, validation reconciliation, and ledger/checkpoint update. The guard pauses periodic schedules after three consecutive definitive failures while manual/repair runs bypass it. No separate `schedule_guard` or `bronze_validation` tasks remain.
 - **Transform** (`201524833587084`, job name `GitHub Activity Transform - dev`) runs on `0 15 0,4,8,12,16,20 * * ?` UTC when unpaused. Its 4 native tasks are `prepare_batch → transform_gate → dbt_build → publish`:
@@ -74,7 +74,7 @@ The Dashboard has Overview, Repository Analytics, Activity Trends, and Pipeline 
 - How many archive hours are published, missing, pending, or failed?
 - What merged PR total can be reported when merge status is missing?
 
-The production Dashboard and Genie definitions remain intact and readable through the workspace API (Dashboard `01f1f882fe41109bba25a125039a4198`, Genie `01f1f88359a8135d9ed9a766d63ff85a`, warehouse `956f28a1a104215e`). The dev Dashboard's 15 datasets and all 15 Genie SQL results were rechecked after the Dec 28 metadata migration and publication. Production remains on its original paused job and one published hour.
+The production Dashboard and Genie definitions remain intact on warehouse `956f28a1a104215e` (Dashboard `01f1f882fe41109bba25a125039a4198`, Genie `01f1f88359a8135d9ed9a766d63ff85a`). After production rollout, all **15 Dashboard datasets** succeeded and all **15 Genie SQL results** matched independent SQL. Production now has seven validated/published hours, with 311 expected hours still missing; coverage remains partial.
 
 The Dashboard and Genie screenshots below are genuine captures from the authenticated dev workspace UI on 2026-12-28. The captured snapshot had 116 published hours out of 311 expected (37.30% coverage), 190 missing hours, five pending upstream archives, and zero failed hours; the latest published hour was `2026-12-28-05` UTC. This is partial, sampled activity, not complete hourly coverage.
 
@@ -104,7 +104,7 @@ The example asks Genie for the current missing-hour count. Its answer is 190, ma
 
 ### Lakeflow orchestration
 
-The production job remains paused and unchanged while the compact hourly ingest, gated transform, and scoped maintenance jobs are validated in dev. [Open the dev transform Lakeflow job](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084) or its [verified successful compact run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/201524833587084/run/809419935633540). The genuine Dec 28 UI captures show the 4-task graph and a real success with all four tasks completed. The dbt task installed the locked Elementary and dbt-utils dependencies, passed **52/52** results, and gated publication of `2026-12-28-05`. Identity details and workspace paths are excluded.
+Production now uses the compact gated pipeline. Its [successful one-hour ingest](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/148392017391427/run/263489818272300) and [transform run](https://dbc-2b5c4769-7757.cloud.databricks.com/?o=3585137519370384#job/448091958923502/run/502768900544759) processed `2026-12-28-10`; dbt and the standard Elementary hooks passed **52/52**, and publish reconciled 301,531 events. The current dev screenshots remain genuine authenticated UI captures of the same four-task graph and successful run `809419935633540` (52/52).
 
 ![Dev Lakeflow transform job with four-task gated dbt graph](docs/screenshots/lakeflow-job.png)
 
@@ -152,7 +152,8 @@ The command writes a local HTML report that can be opened in an authenticated lo
 - **Correction visibility**: a controlled ledger-state integration test toggled hour `2026-12-23-22` through running, failed, and completed-new-checksum correction states. In all states `publication_scope` and `mart_data_coverage` kept the old published checksum, and Silver events/observations/hourly Gold stayed at 310,603 rows with identical fingerprint (`-4743109848023366355`). The ledger was restored exactly and baseline equality re-verified.
 - **Overlap and locking**: scheduled ingest run `707265502034855` started at 02:50:05 UTC while compact transform `15082858367983` was running and completed hour `2026-12-24-00` at 02:51:50. The transform publish still published only its validated frozen hours `22/23`; `pipeline_lock` was free after all runs and candidate ownership stayed explicit.
 - **Maintenance preview**: run `412610292336161`, task `452605867948603` succeeded (14.4s wall, setup 3s, exec 10s) with `{"mode":"preview","max_retire_hours":200,"eligible_hours":[],"eligible_bronze_rows":0,"retired_hours":[],"skipped_hours":[]}`. Local retention tests cover preview/apply, active-batch exclusion, exact archive deletion, and resumability.
-- **Latest dev state** after run `809419935633540`: 116 published of 311 expected hours (37.30%), 190 missing, 5 pending, 0 failed, 0 awaiting publication; latest published hour `2026-12-28-05` UTC, 33,009,895 observed events, 1,102 quarantined events in published coverage. The five old pending hours are upstream source 404s; no unbounded backfill was attempted.
+- **Dev state** after run `809419935633540`: 116 published of 311 expected hours (37.30%), 190 missing, 5 pending, 0 failed, 0 awaiting publication; latest published hour `2026-12-28-05` UTC, 33,009,895 observed events, 1,102 quarantined events in published coverage. The five old pending hours are upstream source 404s.
+- **Production state** after the five-hour pilot backfill: 7 published of 318 expected hours, 311 missing, 0 pending, 0 failed, 0 awaiting publication; latest published hour `2026-12-28-10` UTC. The five historical archives were ingested sequentially one per run and published in one transform batch.
 - The bounded dev soak completed with **89/89 scheduled ingest** and **25/25 scheduled transform** successes. Both dev schedules were then paused before the metadata migration and post-migration verification. No higher cadence was enabled; the one-archive-per-run cap remains in force.
 - Later scheduled ticks and transform details from the completed soak are retained in the implementation report; these are historical pilot measurements and do not establish production quota headroom.
 - After that scheduled transform completed, the real dbt project was run against a shallow-cloned snapshot in a separate schema. The passing build selected all 10 business models, 34 data tests, and 5 unit tests and recorded 52/52 PASS including hooks. A controlled failure recorded `PASS=14 ERROR=1 SKIP=37 TOTAL=52`; Elementary still recorded the invocation. Rebuilding the same snapshot repaired it to 52/52 PASS. These runs never published from the isolated schema.
@@ -165,7 +166,7 @@ The command writes a local HTML report that can be opened in an authenticated lo
 | 18-task split transform `586425036233398` | 18 (2 hours) | 387.1s | 36s / 566s | 1.5942 | 0.999022 | 114 warehouse queries, 102.8s query duration |
 | Compact transform `15082858367983` | 4 (2 hours) | 227.5s | 6s / 218s | **1.082039** | Not attributable per run | 87 warehouse queries, 81.463s summed execution / 99.439s summed total |
 
-All compute stayed within the existing Free Edition setup; no paid resources were enabled. The 2026-12-24 compact run has **1.082039 jobs DBU** from delayed billing, but its warehouse DBU and all-SKU total are not attributable. The Dec 28 native run has no usage-table rows for its exact parent/task IDs yet. Historical DBU figures above do not prove sustainable production-plus-backfill headroom; no 24-hour extrapolation is approved. Production and dev remain paused.
+All compute stayed within the existing Free Edition setup; no paid resources were enabled and no quota error occurred. Billing has no rows attributable to the Dec 28 prod run IDs, so no production DBU figure is claimed. The five-hour backfill pilot is complete; further historical backfill remains bounded and should stop on any quota pressure. Dev schedules remain paused; production ingest and transform are active at the configured cadence; production maintenance remains paused/preview-only.
 
 Production metadata was left untouched: job `148392017391427` remains `PAUSED` on its original deployment, the Olist catalog `olist_project` (68 tables) and job `60397381576699` remain present, and all writes stayed scoped to `github_activity` project paths and jobs.
 
@@ -205,7 +206,7 @@ uv run --no-sync dbt run --project-dir dbt --profiles-dir <profile-dir> --target
   --vars '{"coverage_start":"2026-12-15-07","archive_publication_lag_minutes":60,"source_schema":"dev"}'
 ```
 
-Use a prod profile/target with `schema: prod` and `source_schema: prod` for production. Deploy the full bundle only after the required Gold views exist so Dashboard/Genie resources can resolve curated tables. Keep schedules paused unless an approved bounded test window is active.
+Use a prod profile/target with `schema: prod` and `source_schema: prod` for production. Preserve Dashboard/Genie interfaces during deploy. Bundle defaults stay paused; production cadence is activated only after the dev acceptance and a successful real prod ingest/transform/publish. Keep maintenance preview-only.
 
 ### Operations
 

@@ -60,9 +60,9 @@ targets:
     variables:
       candidate_schema: prod_candidate
       schedule_cron_ingest: "0 50 * * * ?"
-      schedule_state_ingest: PAUSED
+      schedule_state_ingest: UNPAUSED
       schedule_cron_transform: "0 15 0,4,8,12,16,20 * * ?"
-      schedule_state_transform: PAUSED
+      schedule_state_transform: UNPAUSED
       schedule_cron_maintenance: "0 30 2 * * ?"
       schedule_state_maintenance: PAUSED
     workspace:
